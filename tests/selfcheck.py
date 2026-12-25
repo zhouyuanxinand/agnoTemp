@@ -23,6 +23,11 @@ BACKEND = {
     ),
 }
 GROUPS = (*BACKEND, "workbench", "delivery", "project")
+OPTIONAL = {
+    "skill-effectiveness": "effectiveness",
+    "badcase-replay": "replay",
+    "release-verification": "release",
+}
 
 
 def _project(entry: str | None):
@@ -46,6 +51,16 @@ def _project(entry: str | None):
 def _check(group: str, entry: str | None):
     from .scaffold.test_delivery import local_env
 
+    if group in OPTIONAL:
+        flags = ["-S"] if sys.flags.no_site else []
+        subprocess.run(
+            [sys.executable, *flags, "-m", "tests.quality", group],
+            cwd=ROOT,
+            env=local_env(),
+            check=True,
+            timeout=180,
+        )
+        return
     if group == "project":
         _project(entry)
         return
@@ -102,5 +117,6 @@ def run(group: str | None, entry: str | None) -> int:
                 file=sys.stderr,
             )
             return 1
-    print(f"[通过] {len(groups)} 组 · 离线检查完成，外部交付须另行核验。")
+    if group not in OPTIONAL:
+        print(f"[通过] {len(groups)} 组 · 离线检查完成，外部交付须另行核验。")
     return 0

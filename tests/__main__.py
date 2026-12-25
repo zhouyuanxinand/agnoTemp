@@ -32,7 +32,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     audit = commands.add_parser("selfcheck", help="按组运行开发自检和隔离项目联调")
-    audit.add_argument("--group", choices=selfcheck.GROUPS, help="只检查一组")
+    audit.add_argument(
+        "--group", choices=(*selfcheck.GROUPS, *selfcheck.OPTIONAL), help="只检查一组"
+    )
     audit.add_argument("--entry", help="联调后追加已注册入口的合成 JSONL 评测")
     selected = commands.add_parser("check", help="运行具名的根目录测试模块或用例")
     selected.add_argument("names", metavar="tests.包.模块", nargs="+")

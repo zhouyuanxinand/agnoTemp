@@ -1,0 +1,4 @@
+{"id":"delayed","input":{"target":"D7","responses":["pending","ready"]},"expected":{"polls":[0,5],"attempts":[5],"accepted":1,"result":"sent"}}
+{"id":"immediate","input":{"target":"D8","responses":["ready"]},"expected":{"polls":[0],"attempts":[0],"accepted":1,"result":"sent"}}
+{"id":"exhausted","input":{"target":"D9","responses":["pending","pending"]},"expected":{"polls":[0,5],"attempts":[],"accepted":0,"result":"timeout"}}
+{"id":"uncertain","input":{"target":"D10","responses":["unknown"]},"expected":{"polls":[0],"attempts":[],"accepted":0,"result":"review"}}

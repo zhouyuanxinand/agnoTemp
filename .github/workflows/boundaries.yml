@@ -52,7 +52,7 @@ jobs:
       - name: Check offline platform behavior, Compose settings, build failures and Docker archives
         run: python -X utf8 -m tests ci platform
       - name: Check managed skills and local recovery
-        run: uv run --project backend --locked python -m tests check tests.scaffold.test_skillhub
+        run: uv run --project backend --locked python -m tests check tests.scaffold.test_skillhub tests.quality.test_quality
       - name: Verify entry registration, routes and the public catalog
         run: python -X utf8 -m tests ci registry
       - name: Verify empty startup, authentication, HTTP and streaming contracts

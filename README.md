@@ -138,6 +138,7 @@ agnoTemp/
 │   │   └── styles/      页面样式
 │   └── tests/          前端测试
 ├── tests/              联调、迁移验收、离线评测、打包与边界检查
+│   └── quality/        SkillHub 离线证据、失败回放与版本验证
 ├── deploy/             Nginx、容器入口及可选的模型配置和追踪库挂载
 ├── scripts/            环境预检、服务生成、边界检查与镜像归档
 ├── skillhub/           固定本地 Git 提交的技能校验与同步
@@ -188,6 +189,18 @@ python -m tests.scaffold.skillhub_e2e
 回退执行 `python -m skillhub rollback --ref <本项目此前评审的完整提交>`，可加 `--offline`。该命令恢复旧清单、锁和对应副本，无法撤销业务操作。构建前先完成同步与检查。Docker 中间阶段复核快照及运行期摘要，最终镜像仅复制所选运行期指令，手写目录留在工作区。容器不拉取仓库。
 
 开发技能的 `SKILL.md` 可按相对路径直接引用同包 `references/`、`assets/` 下的单层 Markdown 和纯文本文件。同步保留这些文件并校验摘要，助手按需读取。运行期只安装 `SKILL.md`，不接受独立资料或资料链接。两端按 Agno 2.5.5 使用的 PyYAML 解析描述，含冒号空格、井号注释或类似布尔值的文本须整体加引号，如 `description: "查询: 结果 #1"`。
+
+### SkillHub 可选验证
+
+保留模板的 M0 三包锁。根目录激活后端锁定环境后，可直接按需运行以下三组。无参数自检仍只跑原八组。详见[判定规则与双仓演练](tests/README.md#skillhub-可选验证)。
+
+```sh
+python -m tests selfcheck --group skill-effectiveness
+python -m tests selfcheck --group badcase-replay
+python -m tests selfcheck --group release-verification
+```
+
+若要给开发助手安装对应指引，先在隔离副本把所需的 `development/skill-effectiveness`、`development/badcase-replay` 或 `development/release-verification` 加到 `skills.yaml`，按上节用完整来源提交锁定、复核差异并冻结同步。可单选。开发包 1.0.1 需要 `offline-selfcheck` 和对应的 `selfcheck-<组名>`。宿主基线 `945a2e8` 缺这三组，旧开发包 1.0.0 只检查通用能力，会被该宿主接受。遇到缺项请恢复配套版本并执行 `python -m tests selfcheck --help` 确认组名，再运行目标组。同步和检查只说明安装兼容。
 
 ### 开发助手技能
 

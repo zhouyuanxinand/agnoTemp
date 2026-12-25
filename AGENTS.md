@@ -18,6 +18,8 @@ SkillHub M0 使用项目根的 `skills.yaml`、`skills.lock` 和 `skills.snapsho
 
 新会话可用 `$agno-selfcheck` 显式选择或提出“检查新入口的输入和工具绑定，做离线自检”。分别核实候选、实际选择、读取正文、执行命令与退出码。发现文件、模拟匹配均不证明真实触发。只从 `.agents/skills/` 读取开发技能，运行期 `backend/app/skills/` 由组件按 `skill_names` 单独绑定。受管副本改动先在来源仓库升版本，同步前保留本地冲突文件。原有架构确认、隔离和发布授权要求继续适用。
 
+SkillHub M1 的三个可选开发技能与同名组分别用于核对调用证据（`skill-effectiveness`）、离线复现策略失败（`badcase-replay`）和检查升级回退及会话状态（`release-verification`）。先查 `python -m tests selfcheck --help`、项目锁及已同步的开发包，再按[验证说明](tests/README.md#skillhub-可选验证)单独运行。按样本和断言分别报告，缺证据标 UNKNOWN，未运行标未测。默认八组不包含这些可选验证。
+
 使用当前仓库 `.agents/skills/` 的项目技能。按以下条件读取对应的 `SKILL.md`，只展开与任务相关的参考资料。
 
 - 新 PRD、技术方案或重大变更先用[需求分析与架构选型](.agents/skills/agno-architecture/SKILL.md)。本轮只分析，给出建议并请求确认后停下。即使材料同时涉及前后端，也等用户确认后再使用开发技能。
