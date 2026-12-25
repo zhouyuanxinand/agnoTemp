@@ -3,8 +3,9 @@ host: 127.0.0.1
 port: 7777
 # 正常探针默认只写 DEBUG，失败始终按 HTTP 状态分级。
 log_health_checks: false
-# 仅在注册公开入口、启用追踪且采样率大于零时启用本机存储。
-trace_enabled: false
+# 追踪默认开启：每次公开运行都记录元数据，以及提示词、模型输出和工具入参与结果。
+# 处理敏感数据的部署应在环境文件设置 AGENT_TRACE_ENABLED=false，或改用权限受控的追踪库。
+trace_enabled: true
 trace_sample_rate: 1.0
 # 云模型的公共请求参数。模型密钥不得放入共享资源目录。
 model_timeout_seconds: 30

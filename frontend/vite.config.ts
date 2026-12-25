@@ -7,7 +7,11 @@ export const contractDefines = { __AGENT_ID_RULES__: agentIdRules }
 
 // 新业务优先放在 /api 下。需要其他路径时，在这里登记最小的同源前缀，不带尾斜杠。
 const agentProxyPrefixes = ['/api']
-const proxyPrefixes = [...agentProxyPrefixes, '/agents', '/teams', '/workflows', '/health', '/docs', '/openapi.json']
+// 追踪查询沿用 Agno 的路径，供调试台的追踪查看页访问。
+const proxyPrefixes = [
+  ...agentProxyPrefixes, '/agents', '/teams', '/workflows', '/health', '/docs', '/openapi.json',
+  '/traces', '/trace_session_stats',
+]
 
 function port(env: Record<string, string>, name: string, fallback: number) {
   const raw = env[name]

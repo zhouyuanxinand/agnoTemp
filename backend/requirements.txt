@@ -45,6 +45,8 @@ opentelemetry-instrumentation==0.67b2
 opentelemetry-sdk==1.46.2
 opentelemetry-semantic-conventions==0.67b2
 packaging==26.4
+psycopg==3.3.11
+psycopg-binary==3.3.11 ; implementation_name != 'pypy'
 pydantic==2.14.4
 pydantic-core==2.50.5
 pydantic-extra-types==2.11.1

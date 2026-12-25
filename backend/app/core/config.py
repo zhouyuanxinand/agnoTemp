@@ -4,6 +4,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal, Self
+from urllib.parse import urlsplit
 
 import yaml
 from dotenv.parser import parse_stream
@@ -26,6 +27,7 @@ _PROTECTED = {
     "openai_api_key",
     "openai_model",
     "openai_base_url",
+    "trace_db_url",
 }
 _OVERRIDES = {
     "AGENT_HOST": "host",
@@ -34,6 +36,8 @@ _OVERRIDES = {
     "AGENT_LOG_HEALTH_CHECKS": "log_health_checks",
     "AGENT_TRACE_ENABLED": "trace_enabled",
     "AGENT_TRACE_SAMPLE_RATE": "trace_sample_rate",
+    "AGENT_TRACE_DB_URL": "trace_db_url",
+    "AGENT_TRACE_DASHBOARD_ORIGINS": "trace_dashboard_origins",
     "MODEL_PROVIDER": "model_provider",
     "AGENT_RUN_TIMEOUT_SECONDS": "run_timeout_seconds",
     "MODEL_TIMEOUT_SECONDS": "model_timeout_seconds",
@@ -66,7 +70,12 @@ class Settings(BaseModel):
     log_health_checks: bool
     trace_enabled: bool
     trace_sample_rate: float = Field(ge=0, le=1)
+    # 保存输入输出原文的追踪库。未提供 PostgreSQL 连接地址时使用本机 SQLite。
+    trace_db_url: SecretStr | None = Field(default=None, repr=False)
+    # 允许跨域访问追踪接口的仪表盘来源，供浏览器直连的托管界面使用。
+    trace_dashboard_origins: tuple[str, ...] = ()
     trace_file: Path = Field(exclude=True, repr=False)
+    content_trace_file: Path = Field(exclude=True, repr=False)
     model_provider: Literal["local", "azure", "openai"]
     run_timeout_seconds: float | None = Field(default=None, gt=0, le=110)
     model_timeout_seconds: float = Field(gt=0, le=300)
@@ -123,6 +132,24 @@ class Settings(BaseModel):
                 raise ValueError(f"{name} 的 api_key 请只填写密钥，不含空格或 Bearer 前缀")
             if self.api_key == self.openai_api_key:
                 raise ValueError("AGENT_API_KEY 与模型 api_key 必须分开设置")
+        if self.trace_db_url is not None:
+            url = urlsplit(self.trace_db_url.get_secret_value())
+            # 只带上 psycopg 驱动，地址需显式指定，避免落到未安装的 psycopg2。
+            if url.scheme != "postgresql+psycopg" or not url.hostname:
+                raise ValueError("AGENT_TRACE_DB_URL 请使用 postgresql+psycopg:// 连接地址")
+        for origin in self.trace_dashboard_origins:
+            url = urlsplit(origin)
+            invalid = (
+                url.scheme not in {"http", "https"}
+                or not url.netloc
+                or url.path
+                or url.query
+                or url.fragment
+            )
+            if invalid or (self.profile == "prod" and url.scheme != "https"):
+                raise ValueError(
+                    "AGENT_TRACE_DASHBOARD_ORIGINS 请填写不带路径的完整来源，生产环境只接受 https"
+                )
         return self
 
 
@@ -153,6 +180,11 @@ def _openai_file(path: Path) -> dict:
 
 def trace_path(app_dir: Path, profile: str) -> Path:
     return app_dir.resolve().parent / "logs" / "traces" / f"{profile}.db"
+
+
+def _origins(value: str) -> tuple[str, ...]:
+    # 逗号分隔的来源列表，去重后保持填写顺序。
+    return tuple(dict.fromkeys(item.strip() for item in value.split(",") if item.strip()))
 
 
 def _env_file(path: Path) -> dict[str, str]:
@@ -191,5 +223,13 @@ def load_settings(app_dir: Path = APP_DIR, environ: Mapping[str, str] | None = N
             data[field] = (
                 None if field == "run_timeout_seconds" and value.lower() == "off" else value
             )
+    if "trace_dashboard_origins" in data:
+        data["trace_dashboard_origins"] = _origins(data["trace_dashboard_origins"])
     data.update(_openai_file(app_dir / "config" / f"{profile}.openai.local.yml"))
-    return Settings(profile=profile, trace_file=trace_path(app_dir, profile), **data)
+    # 内容级追踪与平台元数据分开存放，避免互相计入对方的统计。
+    return Settings(
+        profile=profile,
+        trace_file=trace_path(app_dir, profile),
+        content_trace_file=trace_path(app_dir, profile).with_name(f"{profile}-content.db"),
+        **data,
+    )

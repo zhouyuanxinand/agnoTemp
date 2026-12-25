@@ -7,6 +7,9 @@ from agno.models.message import Message
 from agno.models.response import ModelResponse
 from pydantic import AliasChoices, BaseModel
 
+from app.core.tracing import finish_model_turn, start_model_turn
+from app.harness.execution import error_code
+
 from .observed import ObservedModel
 
 
@@ -53,29 +56,50 @@ class LocalModel(ObservedModel, Model):
         return replace(response, content=None) if response.tool_calls else response
 
     async def ainvoke(self, **kwargs) -> ModelResponse:
-        # 与云模型适配一致，每轮单独计时，不估算本地 Token 用量。
-        message = kwargs.get("assistant_message")
-        if message is None:
-            return self._invoke_turn(**kwargs)
-        message.metrics.start_timer()
+        # 本地模型不经过供应商客户端，Agno 插桩看不到它。在每一轮真正被调用的地方生成模型环节，
+        # 工具调用之后的下一轮才会带上工具结果。与云模型适配一致，每轮单独计时，不估算 Token。
+        turn = start_model_turn(self, kwargs.get("messages", ()))
+        response = None
+        failure = None
         try:
-            return self._invoke_turn(**kwargs)
+            message = kwargs.get("assistant_message")
+            if message is not None:
+                message.metrics.start_timer()
+            try:
+                response = self._invoke_turn(**kwargs)
+            finally:
+                if message is not None:
+                    message.metrics.stop_timer()
+            return response
+        except BaseException as exc:
+            # 取消不是 Exception。这里只记录稳定的失败类别，不记录异常原文。
+            failure = error_code(exc) if isinstance(exc, Exception) else "RUN_CANCELLED"
+            raise
         finally:
-            message.metrics.stop_timer()
+            finish_model_turn(turn, response, failure)
 
     def invoke_stream(self, **kwargs) -> Iterator[ModelResponse]:
-        response = self._invoke_turn(**kwargs)
-        if response.tool_calls:
-            yield response
-            return
-        result = response.content
-        for offset in range(0, len(result), 16):
-            # 整轮用量只随最后一片交付。未提供用量时仍为空。
-            yield ModelResponse(
-                role="assistant",
-                content=result[offset : offset + 16],
-                response_usage=response.response_usage if offset + 16 >= len(result) else None,
-            )
+        turn = start_model_turn(self, kwargs.get("messages", ()))
+        response = None
+        failure = None
+        try:
+            response = self._invoke_turn(**kwargs)
+            if response.tool_calls:
+                yield response
+                return
+            result = response.content
+            for offset in range(0, len(result), 16):
+                # 整轮用量只随最后一片交付。未提供用量时仍为空。
+                yield ModelResponse(
+                    role="assistant",
+                    content=result[offset : offset + 16],
+                    response_usage=response.response_usage if offset + 16 >= len(result) else None,
+                )
+        except BaseException as exc:
+            failure = error_code(exc) if isinstance(exc, Exception) else "RUN_CANCELLED"
+            raise
+        finally:
+            finish_model_turn(turn, response, failure)
 
     async def ainvoke_stream(self, **kwargs) -> AsyncIterator[ModelResponse]:
         for chunk in self.invoke_stream(**kwargs):

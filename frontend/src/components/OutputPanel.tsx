@@ -1,4 +1,4 @@
-import { CheckCircleFilled, ClockCircleOutlined, CopyOutlined, DownOutlined } from '@ant-design/icons'
+import { CheckCircleFilled, ClockCircleOutlined, CopyOutlined, DownOutlined, NodeIndexOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Spin, Tabs, Tooltip, Typography } from 'antd'
 import { useState } from 'react'
 import type { Health, Protocol } from '../api/protocol'
@@ -29,6 +29,8 @@ interface Props {
   protocol: 'json' | Protocol
   tab: string
   onTab: (tab: string) => void
+  // 提供后可在运行诊断中打开本次请求的追踪。
+  onTrace?: (correlationId: string) => void
 }
 
 const protocolNames = { json: 'JSON', agui: 'AG-UI', events: '步骤流 SSE' }
@@ -36,15 +38,19 @@ const resultNames = {
   idle: '等待运行', running: '运行中', cancelling: '正在取消', completed: '校验通过',
   failed: '失败', cancelled: '已取消', timeout: '执行超时', unknown: '结果未确认',
 }
-const connections = { connecting: '连接中', connected: '已连接', closed: '已关闭', disconnected: '已断开' }
+// closed 表示响应已正常读完，异常中断记为 disconnected。
+const connections = { connecting: '连接中', connected: '已连接', closed: '已结束', disconnected: '已断开' }
 
-function RunFooter({ run, protocol, profile }: Pick<Props, 'run' | 'protocol' | 'profile'>) {
+function RunFooter({ run, protocol, profile, onTrace }: Pick<Props, 'run' | 'protocol' | 'profile' | 'onTrace'>) {
   const { message } = App.useApp()
   const [expanded, setExpanded] = useState(false)
   const canInspect = run.id && run.duration !== undefined
   const rejected = run.status !== 'cancelled' && run.httpStatus !== undefined && run.httpStatus >= 400 && run.httpStatus < 500
   const command = 'uv run --locked python -m app.core.trace_report --profile ' + profile
     + ' --correlation-id=' + run.id
+  // 回调里会丢失属性的类型收窄，先取出请求 ID。
+  const correlationId = run.id
+  const openTrace = onTrace && correlationId ? () => onTrace(correlationId) : undefined
   async function copyDiagnostics() {
     // 仅复制白名单标识、结果和计时，不序列化整个状态、事件或步骤名。
     const data = {
@@ -96,8 +102,12 @@ function RunFooter({ run, protocol, profile }: Pick<Props, 'run' | 'protocol' | 
           {run.gatewayId && <p>网关 ID <code>{run.gatewayId}</code>，用它查询网关日志中的 <code>gateway_id</code>。</p>}
           {run.runId && <p>运行 ID <code>{run.runId}</code></p>}
           {run.code && <p>错误码 <code>{run.code}</code></p>}
-          <Button size="small" icon={<CopyOutlined aria-hidden="true" />}
-            onClick={() => void copyDiagnostics()}>复制诊断</Button>
+          <div className="run-details-actions">
+            <Button size="small" icon={<CopyOutlined aria-hidden="true" />}
+              onClick={() => void copyDiagnostics()}>复制诊断</Button>
+            {openTrace && <Button size="small" icon={<NodeIndexOutlined aria-hidden="true" />}
+              onClick={openTrace}>查看追踪</Button>}
+          </div>
           {!run.httpStatus && <p>浏览器未收到响应头。用请求 ID 检查请求是否到达服务端。</p>}
           {rejected && !run.gatewayId && <p>按 <code>correlation_id</code> 查找 <code>
             {run.httpStatus === 403 ? 'auth.denied' : 'http.request.rejected'}
@@ -108,8 +118,10 @@ function RunFooter({ run, protocol, profile }: Pick<Props, 'run' | 'protocol' | 
               : run.httpStatus >= 500
               ? <p>按 <code>correlation_id</code> 查找 <code>http.request.failed</code>。
                 如有 <code>run.started</code>，再核对 <code>run.finished</code>。</p>
-              : <p>按 <code>correlation_id</code> 检索服务日志，查看 <code>run.finished</code> 的运行结果。</p>}
-            <p>如已开启本机追踪并采样，可在 <code>backend/</code> 查询本次运行。</p>
+              : <p>服务日志写在启动后端的终端，容器部署用 <code>docker compose logs agent</code> 查看。
+                按 <code>correlation_id</code> 检索，查看 <code>run.finished</code> 的运行结果。</p>}
+            <p>点击「查看追踪」打开本次运行的调用过程和输入输出。下面的命令在 <code>backend/</code> 目录执行，
+              按请求 ID 列出各环节的耗时和用量。</p>
             <Typography.Text className="trace-command" copyable={{ text: command }}>{command}</Typography.Text>
           </>}
         </section>
@@ -118,7 +130,7 @@ function RunFooter({ run, protocol, profile }: Pick<Props, 'run' | 'protocol' | 
   )
 }
 
-export function OutputPanel({ run, profile, protocol, tab, onTab }: Props) {
+export function OutputPanel({ run, profile, protocol, tab, onTab, onTrace }: Props) {
   const { message } = App.useApp()
   const { result } = run
   const running = run.status === 'running' || run.status === 'cancelling'
@@ -181,7 +193,7 @@ export function OutputPanel({ run, profile, protocol, tab, onTab }: Props) {
           </>
         )}
       </div>
-      <RunFooter key={run.id} run={run} profile={profile} protocol={protocol} />
+      <RunFooter key={run.id} run={run} profile={profile} protocol={protocol} onTrace={onTrace} />
     </section>
   )
 }

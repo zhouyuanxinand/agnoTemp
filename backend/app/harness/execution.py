@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections import Counter
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from time import perf_counter
@@ -20,8 +20,9 @@ from openai import APITimeoutError
 from openinference.instrumentation import suppress_tracing
 from pydantic import ValidationError
 
+from app.core import observability
 from app.core.observability import guard_stream_tracing, log_event, request_context
-from app.core.tracing import finish_span, record_detail, start_run
+from app.core.tracing import finish_span, record_detail, record_outcome, start_run
 
 from .deadline import expired_budget
 
@@ -51,6 +52,8 @@ class RunStats:
     workflow_steps: int = 0
     step_errors: int = 0
     ttft_ms: float | None = None
+    # 内容级追踪中本次运行的根 Span 标识，由追踪模块在根 Span 结束时填写。
+    content_root: object = None
 
     @contextmanager
     def capture(self):
@@ -60,7 +63,8 @@ class RunStats:
             control.task = asyncio.current_task()
         token = active_run.set(self)
         try:
-            with suppress_tracing():
+            # 内容级追踪关闭时保持隔离，运行期间不产生自动采集。启用后由插桩写入追踪库。
+            with suppress_tracing() if not observability.content_tracing_enabled else nullcontext():
                 yield
         except asyncio.CancelledError as exc:
             # 只将本次显式取消转换为终态。连接断开和外层超时仍由 ASGI 处理。
@@ -205,7 +209,8 @@ active_run = ContextVar[RunStats | None]("active_run", default=None)
 class RunError(Exception):
     """对外只给出固定提示，日志使用稳定的失败类别。"""
 
-    message = "生成失败，请检查模型配置或稍后重试"
+    # 失败可能来自模型、工具或输出格式，不能一律归因于模型配置。出错环节在追踪查看页或日志中查看。
+    message = "生成失败，请稍后重试。多次失败时在「追踪查看」中查看出错的环节"
 
     def __init__(self, agent_id: str, code: str = "RUN_FAILED"):
         self.agent_id = agent_id
@@ -311,6 +316,7 @@ async def observe_run(component, kwargs):
             **stats.totals(),
         )
         finish_span(span, fields)
+        record_outcome(stats, fields)
         log_event(
             "run.finished",
             level=logging.ERROR if outcome in {"error", "timeout"} else logging.INFO,

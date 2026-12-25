@@ -25,7 +25,9 @@ def test_default_config_is_relative_to_code(tmp_path, monkeypatch, config_root):
     assert settings.api_key is None
     assert settings.run_timeout_seconds is None
     assert settings.log_health_checks is False
-    assert settings.trace_enabled is False
+    # 追踪默认开启，日志默认 INFO。
+    assert settings.log_level == "INFO"
+    assert settings.trace_enabled is True
     assert settings.trace_sample_rate == 1
     assert settings.trace_file == config_root.parent / "logs/traces/dev.db"
 
@@ -43,17 +45,21 @@ def test_observability_defaults_must_come_from_shared_config(app_dir):
     assert {error["loc"][0] for error in failure.value.errors()} == keys
 
 
-def test_tracing_is_opt_in_and_profile_scoped(tmp_path, app_dir):
+def test_tracing_is_on_by_default_and_profile_scoped(tmp_path, app_dir):
     (app_dir / "config/test.env").write_text(
-        "AGENT_TRACE_ENABLED=true\nAGENT_TRACE_SAMPLE_RATE=0.25\n", encoding="utf-8"
+        "AGENT_TRACE_ENABLED=false\nAGENT_TRACE_SAMPLE_RATE=0.25\n", encoding="utf-8"
     )
     env = {"SPRING_PROFILES_ACTIVE": "test"}
     settings = load_settings(app_dir, env)
-    assert settings.trace_enabled and settings.trace_sample_rate == 0.25
+    # 环境文件可以关闭追踪，进程环境变量优先于环境文件。
+    assert not settings.trace_enabled and settings.trace_sample_rate == 0.25
     assert settings.trace_file == tmp_path / "logs/traces/test.db"
+    assert settings.content_trace_file == tmp_path / "logs/traces/test-content.db"
     assert not settings.trace_file.parent.exists()
-    assert not load_settings(app_dir, {}).trace_enabled
-    assert not load_settings(app_dir, env | {"AGENT_TRACE_ENABLED": "false"}).trace_enabled
+    assert not settings.content_trace_file.parent.exists()
+    assert load_settings(app_dir, env | {"AGENT_TRACE_ENABLED": "true"}).trace_enabled
+    # 未写入环境文件时沿用共享配置的默认值。
+    assert load_settings(app_dir, {}).trace_enabled
     for bad in ("-1", "1.01", "NaN", "off"):
         with pytest.raises(ValidationError):
             load_settings(app_dir, env | {"AGENT_TRACE_SAMPLE_RATE": bad})
@@ -236,3 +242,40 @@ def test_malformed_model_file_is_reported_without_contents(app_dir, bad):
     with pytest.raises(ValueError, match="dev.openai.local.yml") as error:
         load_settings(app_dir, {})
     assert "synthetic-secret" not in str(error.value)
+
+
+def test_trace_store_and_dashboard_origins_come_from_env(tmp_path, app_dir, config_root):
+    url = "postgresql+psycopg://traces:synthetic-secret@db.example:5432/traces"
+    (app_dir / "config/dev.env").write_text(
+        f"AGENT_TRACE_DB_URL={url}\n"
+        "AGENT_TRACE_DASHBOARD_ORIGINS=https://a.example, https://b.example,https://a.example\n",
+        encoding="utf-8",
+    )
+    settings = load_settings(app_dir, {})
+    assert settings.trace_db_url.get_secret_value() == url
+    assert "synthetic-secret" not in repr(settings) + settings.model_dump_json()
+    assert settings.trace_dashboard_origins == ("https://a.example", "https://b.example")
+    # 内容级追踪与平台元数据分库保存，未配置 PostgreSQL 时使用本机文件。
+    assert settings.content_trace_file == tmp_path / "logs/traces/dev-content.db"
+    assert not settings.content_trace_file.parent.exists()
+    defaults = load_settings(config_root, {})
+    assert defaults.trace_db_url is None and defaults.trace_dashboard_origins == ()
+    assert defaults.content_trace_file.name == "dev-content.db"
+    assert load_settings(app_dir, {"AGENT_TRACE_DB_URL": ""}).trace_db_url is None
+    for bad in (
+        "postgresql://db.example/traces",
+        "mysql://db.example/traces",
+        "postgresql+psycopg:///traces",
+    ):
+        with pytest.raises(ValidationError):
+            load_settings(app_dir, {"AGENT_TRACE_DB_URL": bad})
+    for bad in ("https://a.example/home", "a.example", "https://a.example?x=1", "ftp://a.example"):
+        with pytest.raises(ValidationError):
+            load_settings(app_dir, {"AGENT_TRACE_DASHBOARD_ORIGINS": bad})
+    local = load_settings(app_dir, {"AGENT_TRACE_DASHBOARD_ORIGINS": "http://localhost:5173"})
+    assert local.trace_dashboard_origins == ("http://localhost:5173",)
+    with pytest.raises(ValidationError, match="https"):
+        load_settings(
+            app_dir,
+            {"SPRING_PROFILES_ACTIVE": "prod", "AGENT_TRACE_DASHBOARD_ORIGINS": "http://a.example"},
+        )

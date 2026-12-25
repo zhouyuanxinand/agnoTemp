@@ -7,7 +7,7 @@ pnpm install --frozen-lockfile
 pnpm run dev
 ```
 
-打开 [Agent 调试台](http://127.0.0.1:5173/home/)。后端默认地址是 `http://127.0.0.1:7777`。复制 [.env.example](.env.example) 为 `.env`。按需修改 `API_PROXY_TARGET`、`AGENT_DEV_PORT`（默认 5173）和 `AGENT_PREVIEW_PORT`（默认 4173），重启 Vite。端口须为 1 至 65535 的整数，冲突时启动失败。也可以临时用 `pnpm run dev --port 5174` 或 `pnpm run preview --port 4174` 覆盖。并行调试时[核对独立后端端口](../documents/Agent开发操作手册.md#5-开发和测试)。
+打开 [Agent 调试台](http://127.0.0.1:5173/home/)。后端默认地址是 `http://127.0.0.1:7777`。复制 [.env.example](.env.example) 为 `.env`。按需修改 `API_PROXY_TARGET`、`AGENT_DEV_PORT`（默认 5173）和 `AGENT_PREVIEW_PORT`（默认 4173），重启 Vite。端口须为 1 至 65535 的整数，冲突时启动失败。也可以临时用 `pnpm run dev --port 5174` 或 `pnpm run preview --port 4174` 覆盖。启动时报 `EACCES` 且端口上没有其他程序时，见 [Windows 端口被系统保留](#windows-端口被系统保留)。并行调试时[核对独立后端端口](../documents/Agent开发操作手册.md#5-开发和测试)。
 
 空项目显示接入指引，保留服务连接状态和离线重试。清单为空时不展示运行表单或模拟结果。服务开启鉴权后，先提交服务令牌加载清单，401 后需重新输入。
 
@@ -29,6 +29,16 @@ pnpm --version
 
 在同一窗口回到仓库根执行 `uv run python scripts/check_env.py`。启动其他终端运行前端或平台验收时，确保它们也使用项目指定的 pnpm。
 
+## Windows 端口被系统保留
+
+`pnpm run dev` 报 `EACCES`，或浏览器打不开调试台，而该端口上并没有其他程序时，端口可能落在系统保留的范围内。Hyper-V、WSL 和 Docker 会成段保留 TCP 端口，保留范围在重启或这些组件启动后可能变化。
+
+```powershell
+netsh interface ipv4 show excludedportrange protocol=tcp
+```
+
+在输出的起止端口中查找正在使用的端口。默认的开发端口 5173 和备选的 5174 都可能被保留。在 `frontend/.env` 中把 `AGENT_DEV_PORT` 设为列表之外的端口（例如 `5273`，以本机输出为准），重启 Vite 后从新地址打开调试台。预览端口被保留时同样调整 `AGENT_PREVIEW_PORT`。[真实联调](#定向检查)使用的 `AGENT_TEST_PORT` 也按此处理。
+
 ## 入口能力与连接
 
 「请求示例」只使用入口提供的示例正文或占位文本，不读取用户草稿。HTTP JSON 与 Workflow 的必填扩展字段请按 POST 路径查阅 OpenAPI，在「附加参数」中补齐。生产环境和启用令牌的服务不显示文档链接，向接口维护者核对字段。调试台从[清单响应头](../backend/README.md#单次运行控制)读取取消、心跳、步骤标识和服务端时限。清单未声明控制时只能停止接收，AG-UI 仍独立生成请求、运行与线程标识。未声明步骤标识且整条流都没有 `stepId` 时按同名步骤计数。
@@ -47,7 +57,13 @@ AG-UI 首尾事件必须与请求中的 `runId`、`threadId` 一致，分片须�
 
 请求结束或主动停止后，在结果底部点击「运行诊断」。可复制完整请求 ID，在服务端查 `correlation_id`。网关未返回有效请求 ID 时，调试台保留发送的 ID。如有有效的 `X-Gateway-ID`，另显示网关 ID，按 `gateway_id` 查代理日志。「复制诊断」仅复制本次标识、状态、计时和计数。响应头、首个事件和首段内容耗时都从发起请求起算。心跳单独计数。「事件流」中的 `+N ms` 表示距发起请求的时间。连续文本分片合并展示，列表最多显示最近 64 组，结果仍按全部分片校验。
 
-开启了本机追踪的服务可按[排查步骤](../documents/日志与可观测性规范.md#调试台运行诊断)复制命令，在对应服务的 `backend/` 目录只读查询。页面不执行命令、不访问追踪库。切换入口或协议、编辑输入和重新运行会清除上一次诊断。
+服务默认开启追踪，可按[排查步骤](../documents/日志与可观测性规范.md#调试台运行诊断)复制命令，在对应服务的 `backend/` 目录只读查询。页面不执行命令，也不读取元数据追踪库。切换入口或协议、编辑输入和重新运行会清除上一次诊断。
+
+## 追踪查看页
+
+注册入口后，顶栏可在「运行调试」和「追踪查看」之间切换。切换只隐藏当前视图，进行中的流式接收不会中断；首次打开追踪页后才请求列表，切回后保留筛选条件和已选追踪。「运行诊断」中的「查看追踪」按本次请求 ID 查找并打开对应的追踪。服务未启用追踪时，页面说明应在当前环境文件中如何开启；存储不可用、运行未被采样或数据不符合约定时显示固定提示，同一原因只提示一次。
+
+追踪数据来自后端的 `GET /traces`、`GET /traces/{trace_id}` 和两个用量查询接口，响应一律先经 [Zod 校验](src/api/traces.ts)，校验失败时不展示原始内容。输入输出中的 JSON 文本展开后缩进显示。追踪库保存运行的输入输出，属于业务数据，页面只在当前标签页内展示，不写入浏览器存储。令牌只放在请求头。功能说明见[日志与可观测性规范](../documents/日志与可观测性规范.md#追踪查看页)。
 
 ## 从点击到展示
 
@@ -59,8 +75,8 @@ AG-UI 首尾事件必须与请求中的 `runId`、`threadId` 一致，分片须�
 | 定制展示 | `src/features/<id>.feature.tsx` 或 `src/features/<id>/index.tsx` | 输入说明、Zod 输出约定和独立结果组件 |
 | 注册 | [features/agents.ts](src/features/agents.ts)、[features/defineAgent.tsx](src/features/defineAgent.tsx) | 发现业务包、确定顺序、推导地址并把校验后的值交给业务组件 |
 | 请求状态 | [hooks/](src/hooks) | 健康检查、运行与取消、迟到响应隔离、错误及耗时 |
-| 网络 | [api/](src/api) | `protocol.ts` 组织请求，`client.ts` 发送请求，`stream.ts` 处理 SSE |
-| 共用视图 | [components/](src/components) | 连接状态、接口示例、输出选项卡和单次运行诊断 |
+| 网络 | [api/](src/api) | `protocol.ts` 组织请求，`client.ts` 发送请求，`stream.ts` 处理 SSE，`traces.ts` 查询追踪并校验响应 |
+| 共用视图 | [components/](src/components) | 连接状态、接口示例、输出选项卡、单次运行诊断和追踪查看页 |
 | 页面样式 | [styles/workbench.css](src/styles/workbench.css) | 响应式布局、长文本与业务结果样式 |
 | 测试 | [tests/](tests) | 流式字节边界、服务契约、组件交互及真实后端联调 |
 
@@ -78,7 +94,7 @@ AG-UI 首尾事件必须与请求中的 `runId`、`threadId` 一致，分片须�
 
 ## 自定义接口代理
 
-默认 URL 为 `/api/<id>`、`/api/<id>/agui` 或 `/api/<id>/events`。Vite 开发和预览共用[代理清单](vite.config.ts)，按路径段匹配 `/api`、`/agents`、`/teams`、`/workflows`、`/health`、`/docs` 和 `/openapi.json`。`API_PROXY_TARGET` 指定主后端地址。开发与预览保留浏览器的 Host 和端口，便于同源回跳。
+默认 URL 为 `/api/<id>`、`/api/<id>/agui` 或 `/api/<id>/events`。Vite 开发和预览共用[代理清单](vite.config.ts)，按路径段匹配 `/api`、`/agents`、`/teams`、`/workflows`、`/health`、`/docs`、`/openapi.json`、`/traces` 和 `/trace_session_stats`。`API_PROXY_TARGET` 指定主后端地址。开发与预览保留浏览器的 Host 和端口，便于同源回跳。
 
 额外服务只在 `.env` 按需指定，例如 `API_PROXY_ROUTES={"/api/files":"http://127.0.0.1:7788"}`。键为不带尾斜杠的固定前缀，按最长完整路径段匹配，`/api/files-extra` 仍交给主后端。值仅填写受信任的 HTTP(S) 源地址。不要放凭据或转发到外部不可信服务。`/home/` 留给调试台。生产构建不读取这些代理目标，部署时须单独配置 [Nginx 路由与请求体上限](../documents/Agent开发操作手册.md#多服务代理与上传大小)。
 
@@ -103,6 +119,7 @@ pnpm run typecheck:tests
 pnpm test tests/agents.test.ts
 pnpm test tests/contracts.test.ts
 pnpm test tests/Workbench.test.tsx
+pnpm test tests/traces.test.tsx
 pnpm run build
 ```
 

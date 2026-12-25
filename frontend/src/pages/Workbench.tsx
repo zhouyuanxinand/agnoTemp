@@ -5,9 +5,10 @@ import {
 import { Alert, Button, Input, Segmented } from 'antd'
 import { useState } from 'react'
 import { MAX_INPUT, parseFields, prepareText, type Fields, type Mode } from '../api/protocol'
-import { Connection } from '../components/Connection'
+import { Connection, type WorkspaceView } from '../components/Connection'
 import { OutputPanel } from '../components/OutputPanel'
 import { RequestExample } from '../components/RequestExample'
+import { TracesPanel } from '../components/TracesPanel'
 import { kindNames, type Entry } from '../features/catalog'
 import { useAgentRun } from '../hooks/useAgentRun'
 import { useHealth, type ConnectionState } from '../hooks/useHealth'
@@ -88,6 +89,10 @@ function Runner({ first, connection, retry, lock }: RunnerProps) {
   const [options, setOptions] = useState(() => new Map<string, string>())
   const [mode, setMode] = useState<Mode>('stream')
   const [tab, setTab] = useState('preview')
+  const [view, setView] = useState<WorkspaceView>('run')
+  // 首次打开后保留追踪页面，切回运行调试时不清空筛选条件和选中的追踪。
+  const [tracesVisited, setTracesVisited] = useState(false)
+  const [traceRequest, setTraceRequest] = useState<{ id: string; seq: number }>()
   const { draft: text, submitted: content } = prepareText(drafts.get(agent.id) ?? agent.example)
   const running = run.status === 'running' || run.status === 'cancelling'
   const workflow = agent.protocol === 'events'
@@ -203,14 +208,23 @@ function Runner({ first, connection, retry, lock }: RunnerProps) {
           </footer>
         </section>
         <OutputPanel run={run} profile={profile} protocol={mode === 'json' ? 'json' : agent.protocol}
-          tab={tab} onTab={setTab} />
+          tab={tab} onTab={setTab}
+          onTrace={(id) => {
+            setTraceRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }))
+            setView('trace')
+          }} />
       </div>
     </main>
   )
   return (
     <>
-      <Connection connection={connection} retry={retry} running={running} />
-      {workspace}
+      <Connection connection={connection} retry={retry} running={running} view={view}
+        onView={(next) => { setView(next); setTracesVisited(tracesVisited || next === 'trace') }} />
+      {/* 切到追踪查看时保留运行调试的页面，进行中的流式接收不中断。 */}
+      <div hidden={view !== 'run'}>{workspace}</div>
+      {(tracesVisited || traceRequest) && (
+        <TracesPanel token={token} hidden={view !== 'trace'} profile={profile} lookup={traceRequest} lock={lock} />
+      )}
     </>
   )
 }

@@ -64,6 +64,9 @@ async def test_empty_disabled_or_zero_sampling_creates_no_db(
     assert not any("trace_id" in row for row in service_logs("run.finished"))
 
 
+TRACE_PATHS = ("/traces", "/traces/{trace_id}", "/trace_session_stats")
+
+
 @pytest.mark.parametrize("enabled", ["true", "false"])
 async def test_local_store_does_not_expose_unconfigured_agentos_routes(
     options, monkeypatch, enabled
@@ -84,11 +87,17 @@ async def test_local_store_does_not_expose_unconfigured_agentos_routes(
             "/knowledge/content",
             "/knowledge/config",
         ):
-            assert path not in paths
             method = "POST" if path.endswith("refresh") else "GET"
-            assert (
+            status = (
                 await client.request(method, path.replace("{trace_id}", "a" * 32))
-            ).status_code == 404
+            ).status_code
+            if enabled == "true" and path in TRACE_PATHS:
+                # 内容级追踪启用后，追踪查询由平台提供，其余存储路由仍然关闭。
+                assert path in paths
+                assert status in {200, 404}
+            else:
+                assert path not in paths
+                assert status == 404
         assert "/agents/{agent_id}/runs" in paths
         assert "post" in paths["/agents/{agent_id}/runs"]
         assert not any(

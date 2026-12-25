@@ -1,18 +1,23 @@
-import { ExportOutlined, ReloadOutlined } from '@ant-design/icons'
-import { Button } from 'antd'
+import { ExportOutlined, NodeIndexOutlined, PlayCircleOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Button, Segmented } from 'antd'
 import type { ConnectionState } from '../hooks/useHealth'
 
 const profiles = { dev: '开发环境', test: '测试环境', prod: '生产环境' }
 const providers = { local: '本地模型', azure: 'Azure', openai: 'OpenAI 兼容' }
 
-export function Connection({ connection, retry, running = false }: {
+export type WorkspaceView = 'run' | 'trace'
+
+export function Connection({ connection, retry, running = false, view, onView }: {
   connection: ConnectionState
   retry: () => void
   running?: boolean
+  // 有公开入口时才提供视图切换，追踪记录只在入口运行后产生。
+  view?: WorkspaceView
+  onView?: (view: WorkspaceView) => void
 }) {
   return (
     <header className="topbar">
-      <div className="frame nav">
+      <div className={view && onView ? 'frame nav nav-views' : 'frame nav'}>
         <div className="brand">
           <svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true">
             <rect width="36" height="36" rx="10" fill="#115f55" />
@@ -23,6 +28,12 @@ export function Connection({ connection, retry, running = false }: {
           <span className="nav-label">调试工作台</span>
         </div>
         <div className="connection">
+          {view && onView && (
+            <Segmented<WorkspaceView> aria-label="工作区视图" value={view} onChange={onView} options={[
+              { value: 'run', label: '运行调试', icon: <PlayCircleOutlined aria-hidden="true" /> },
+              { value: 'trace', label: '追踪查看', icon: <NodeIndexOutlined aria-hidden="true" /> },
+            ]} />
+          )}
           {connection.state === 'checking' && <span>连接中…</span>}
           {connection.state === 'offline' &&
             <Button icon={<ReloadOutlined />} onClick={retry}>重新连接</Button>}

@@ -92,7 +92,14 @@ pnpm install --frozen-lockfile
 pnpm run dev
 ```
 
-打开 [Vite 调试台](http://127.0.0.1:5173/home/) 或 [FastAPI 文档](http://127.0.0.1:7777/docs)。Vite 默认将 API 请求转发至 `127.0.0.1:7777`。
+打开 [Vite 调试台](http://127.0.0.1:5173/home/) 或 [FastAPI 文档](http://127.0.0.1:7777/docs)。Vite 默认将 API 请求转发至 `127.0.0.1:7777`。浏览器打不开调试台时，先确认端口未被系统占用，见 [Windows 端口被系统保留](frontend/README.md#windows-端口被系统保留)。
+
+日志与追踪默认开启，不需要额外配置：
+
+- **服务日志**写在启动后端的终端一，每行一个 JSON 对象。用响应头里的请求 ID（`X-Correlation-ID`）在其中查找同值的 `correlation_id`，运行结果以 `run.finished` 为准。
+- **追踪**保存每次运行的调用过程。注册入口并运行一次后，在调试台顶栏切换到「追踪查看」，或展开结果底部的「运行诊断」点击「查看追踪」，可查看模型与工具的输入输出、Token 和耗时。
+
+日志只记录元数据，追踪库会保存输入输出。处理敏感数据时，按[日志与可观测性规范](documents/日志与可观测性规范.md#配置与隐私)限制访问或关闭。排查方法见[按请求排查](documents/日志与可观测性规范.md#按请求排查)。
 
 ## 2. 技术规范与目录边界
 
@@ -120,7 +127,7 @@ agnoTemp/
 │   │   ├── tools/       显式绑定的工具
 │   │   ├── skills/      Agno 运行时只读技能
 │   │   ├── harness/     执行时限、输出校验与运行统计
-│   │   ├── api/         HTTP、鉴权、运行控制、AG-UI 与步骤事件
+│   │   ├── api/         HTTP、鉴权、运行控制、AG-UI、步骤事件与追踪查询
 │   │   ├── models/      本地、Azure、OpenAI 兼容适配与调用统计
 │   │   ├── core/        请求契约、配置读取、日志与本机追踪
 │   │   ├── config/      各环境与模型的配置样例
@@ -129,7 +136,7 @@ agnoTemp/
 ├── frontend/           React、TypeScript 与 Ant Design 6
 │   ├── src/
 │   │   ├── app/         应用入口、主题和语言
-│   │   ├── api/         HTTP、AG-UI 与步骤流
+│   │   ├── api/         HTTP、AG-UI、步骤流与追踪查询
 │   │   ├── features/    入口清单与可选展示组件
 │   │   ├── pages/       调试台
 │   │   ├── components/  共用界面组件
@@ -238,10 +245,11 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 | Workflow | `POST /api/<id>/events` | 与 JSON 接口相同的请求体，返回步骤进度与最终结果 |
 | 可取消的运行 | `POST /{agents\|teams\|workflows}/<id>/runs/<run_id>/cancel` | 需本次运行的控制凭证，202 表示已受理 |
 | 注册后 | `POST /agents/<id>/runs`、`/teams/<id>/runs`、`/workflows/<id>/runs` | Agno 原生表单接口 |
+| 注册后 | `GET /traces`、`GET /traces/{trace_id}`、`GET /api/v1/traces/lookup?correlation_id=` | 追踪列表、单次调用树、按请求 ID 查找追踪与用量 |
 
 空注册表只装配 FastAPI 和平台接口。注册后重启后端即可启用 AgentOS。JSON 的 `text`、原生表单的 `message` 和 AG-UI 的每条用户正文去除首尾空白后均限 1 至 6000 个 Unicode 码点。JSON 还支持可选的 `biz_id`，扩展字段需在请求类中[实现输入映射](documents/Agent开发操作手册.md#扩展-json-请求字段)。
 
-默认不开放依赖 AgentOS 数据库的历史查询、会话、记忆、评测、指标和追踪接口。知识库接口需要带内容存储的知识实例。执行接口可独立使用，开启[本机追踪](documents/日志与可观测性规范.md#本机追踪与查询)也不会公开数据库。
+默认不开放依赖 AgentOS 数据库的历史查询、会话、记忆、评测、指标和追踪接口。知识库接口需要带内容存储的知识实例。执行接口可独立使用，[本机追踪](documents/日志与可观测性规范.md#本机追踪与查询)不会公开数据库。追踪默认开启，平台另行提供[内容级追踪](documents/日志与可观测性规范.md#内容级追踪)的五个查询接口，鉴权与其他接口一致；关闭追踪后这五个接口不再登记。
 
 平台 JSON 在输出不合规时返回 502。发送响应头前，执行超时返回 504，未处理异常返回 500 和请求 ID。流式调用需核对[完成事件与输出契约](backend/README.md#输出校验与失败处理)。
 
@@ -253,9 +261,11 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 
 展开[运行诊断](documents/日志与可观测性规范.md#调试台运行诊断)核对连接、耗时、运行结果和错误码。「复制诊断」只包含本次运行的元数据。用请求 ID（`X-Correlation-ID`）查找请求，用运行 ID（`X-Run-ID`）核对 `run.finished`。步骤流按 `stepId` 区分同名步骤。流式请求即使返回 HTTP 200，也要确认完成事件与输出校验。
 
-默认记录耗时、用量和调用次数，不建追踪库。Team 委派和并行步骤共用请求时限，各组件分别限制工具调用次数。排查同名工具时，在 DEBUG 日志或本机追踪中按 `component_id` 和 `tool_name` 核对调用方。
+默认记录耗时、用量和调用次数，并保存到本机追踪库。Team 委派和并行步骤共用请求时限，各组件分别限制工具调用次数。排查同名工具时，在 DEBUG 日志或本机追踪中按 `component_id` 和 `tool_name` 核对调用方。
 
-注册公开入口后，可在当前环境配置 `AGENT_TRACE_ENABLED=true`，重启后按需[查看单次追踪和汇总指标](documents/日志与可观测性规范.md#本机追踪与查询)。`AGENT_TRACE_SAMPLE_RATE` 控制采样比例，范围为 0 到 1，启用时默认采集全部运行。
+注册公开入口后，追踪默认开启，可随时[查看单次追踪和汇总指标](documents/日志与可观测性规范.md#本机追踪与查询)。`AGENT_TRACE_SAMPLE_RATE` 控制采样比例，范围为 0 到 1，默认采集全部运行。不需要保存追踪时，在当前环境文件设置 `AGENT_TRACE_ENABLED=false` 并重启，此后只保留普通日志。
+
+同一开关会启用[内容级追踪](documents/日志与可观测性规范.md#内容级追踪)，保存提示词、模型输出和工具入参与结果。默认写入 `backend/logs/traces/<环境>-content.db`，配置 `AGENT_TRACE_DB_URL` 后优先写入 PostgreSQL。启用后可用调试台的[追踪查看页](documents/日志与可观测性规范.md#追踪查看页)、`GET /traces` 等接口或 Agno 托管仪表盘查看，`AGENT_TRACE_DASHBOARD_ORIGINS` 用于放行托管仪表盘的跨域访问。内容级追踪会把输入输出写入追踪库，平台只剔除自己已知的凭据，上线前按[日志与可观测性规范](documents/日志与可观测性规范.md#内容级追踪)确认访问权限和保留期。
 
 ## 5. 开发和交付
 
@@ -300,7 +310,7 @@ ID 以小写字母开头，单词由小写字母或数字组成，用单个下�
 | --- | --- | --- |
 | 健康检查、空注册表、鉴权 | `backend` | `uv run --locked pytest -q tests/test_http.py` |
 | 单次运行控制、标识和取消 | `backend` | `uv run --locked pytest -q tests/test_control.py` |
-| 请求关联、日志脱敏和本机追踪 | `backend` | `uv run --locked pytest -q tests/test_observability.py tests/test_tracing.py` |
+| 请求关联、日志脱敏和本机追踪 | `backend` | `uv run --locked pytest -q tests/test_observability.py tests/test_tracing.py tests/test_content_tracing.py` |
 | 修改 Agent 命名或注册 | `backend` | `uv run --locked pytest -q tests/test_agent.py tests/test_registry.py` |
 | Team、Workflow 和组合调用 | `backend` | `uv run --locked pytest -q tests/test_composition.py` |
 | 工具、技能与执行时限 | `backend` | `uv run --locked pytest -q tests/test_capabilities.py tests/test_harness.py` |
@@ -310,6 +320,7 @@ ID 以小写字母开头，单词由小写字母或数字组成，用单个下�
 | 当前项目跨端登记 | 根目录 | 安装前端依赖后执行 `uv run --project backend --locked python -X utf8 -m tests check tests.scaffold.test_delivery.DeliveryTest.test_current_project` |
 | 手册示例端到端验收 | 根目录 | [手册完整演练](tests/README.md#手册完整演练)，含 Vite、离线评测、本机追踪与容器页面 |
 | 修改前端契约和交互 | `frontend` | `pnpm test tests/contracts.test.ts tests/Workbench.test.tsx` |
+| 修改追踪查看页 | `frontend` | `pnpm test tests/traces.test.tsx tests/proxy.test.ts` |
 | 修改分片处理 | `frontend` | `pnpm test tests/stream.test.ts` |
 | 前端测试类型 | `frontend` | `pnpm run typecheck:tests` |
 | 生产前端构建 | `frontend` | `pnpm run build` |

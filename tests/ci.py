@@ -41,6 +41,7 @@ PYTEST = {
         "tests/test_capabilities.py",
         "tests/test_observability.py",
         "tests/test_tracing.py",
+        "tests/test_content_tracing.py",
     ),
 }
 
@@ -50,6 +51,7 @@ WORKBENCH = (
     "tests/agents.test.ts",
     "tests/contracts.test.ts",
     "tests/proxy.test.ts",
+    "tests/traces.test.tsx",
 )
 
 GROUPS = {**CHECKS, **PYTEST, "workbench": WORKBENCH}

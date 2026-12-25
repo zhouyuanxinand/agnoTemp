@@ -1,0 +1,312 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { installLayoutMocks } from './dom'
+import { App } from '../src/app/App'
+
+vi.mock('../src/features/agents', () => ({ agents: [] }))
+
+const health = { status: 'ok', profile: 'dev', provider: 'local', auth_required: false }
+const entry = {
+  id: 'alpha', name: 'alpha', description: '探针', kind: 'agent', protocol: 'agui',
+  json_path: '/api/alpha', stream_path: '/api/alpha/agui',
+}
+const traceId = 'a'.repeat(32)
+const otherId = 'b'.repeat(32)
+const start = '2026-12-25T03:00:00.100Z'
+const end = '2026-12-25T03:00:00.200Z'
+
+function span(id: string, name: string, type: string, extra: Record<string, unknown> = {}) {
+  return { id, name, type, duration: '10ms', start_time: start, end_time: end, status: 'OK', ...extra }
+}
+
+const tree = [span('root', 'alpha.arun', 'AGENT', {
+  input: 'synthetic-input', output: '{"value":"ok"}',
+  spans: [
+    // 模型消息的正文是嵌在 JSON 里的 JSON 文本，与接口实际返回的格式一致。
+    span('model', 'alpha.model', 'LLM', {
+      input: '[{"role":"user","content":"synthetic-input"}]',
+      output: '[{"role":"assistant","content":"{\\"value\\":\\"\\\\u7ed3\\\\u6784\\\\u5316\\\\u7ed3\\\\u679c\\"}"}]',
+    }),
+    span('tool', 'lookup', 'TOOL', { status: 'ERROR', error: 'synthetic-error', input: '{"value":"synthetic-arg"}' }),
+  ],
+})]
+const summary = {
+  trace_id: traceId, name: 'alpha.arun', status: 'OK', duration: '42ms',
+  start_time: start, end_time: end, total_spans: 3, error_count: 1, input: 'synthetic-input', run_id: 'run-1',
+}
+const usage = {
+  trace_id: traceId, correlation_id: 'trace-01', run_id: 'run-1', entry_id: 'alpha', entry_kind: 'agent',
+  input_tokens: 16, output_tokens: 8, model_calls: 2, metered_calls: 2, tool_calls: 1, tool_errors: 1, duration_ms: 42,
+}
+const page = {
+  data: [summary, { ...summary, trace_id: otherId, name: 'beta.arun', status: 'ERROR', error_count: 0 }],
+  meta: { page: 1, limit: 10, total_pages: 1, total_count: 2 },
+}
+
+type Handler = (url: string, init: RequestInit | undefined) => Response | Promise<Response> | undefined
+const request = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+let handle: Handler = () => undefined
+const urls = () => request.mock.calls.map(([input]) => String(input))
+
+function serve(handler: Handler) {
+  handle = handler
+}
+
+beforeEach(() => {
+  handle = () => undefined
+  request.mockReset().mockImplementation((input, init) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname === '/api/health') return Promise.resolve(Response.json(health))
+    if (url.pathname === '/api/v1/catalog') return Promise.resolve(Response.json([entry]))
+    if (url.pathname === '/traces' && !url.search) return Promise.resolve(Response.json([]))
+    return Promise.resolve(handle(url.pathname + url.search, init) ?? Response.json({}, { status: 500 }))
+  })
+  vi.stubGlobal('fetch', request)
+  installLayoutMocks()
+})
+afterEach(cleanup)
+
+function tracing(options: { list?: number | 'invalid'; usage?: boolean } = {}) {
+  serve((url) => {
+    if (url.startsWith('/traces?')) {
+      if (options.list === 404 || options.list === 503) return Response.json({}, { status: options.list })
+      if (options.list === 'invalid') return Response.json({ data: [{ trace_id: 'private-broken' }], meta: {} })
+      return Response.json(page)
+    }
+    if (url === '/traces/' + traceId) return Response.json({ ...summary, tree, session_id: 'thread-1' })
+    if (url === '/traces/' + otherId) return Response.json({ ...summary, trace_id: otherId, name: 'beta.arun', status: 'ERROR', tree: [] })
+    if (url === '/api/v1/traces/usage?trace_id=' + traceId) {
+      return options.usage === false ? Response.json({}, { status: 404 }) : Response.json(usage)
+    }
+    if (url === '/api/v1/traces/lookup?correlation_id=trace-01') return Response.json(usage)
+    if (url.startsWith('/api/v1/traces/lookup?')) {
+      // 追踪已启用但没有这条记录：平台接口附带固定标识。
+      return Response.json({}, { status: 404, headers: { 'X-Error-Code': 'TRACE_NOT_FOUND' } })
+    }
+    return Response.json({ detail: 'not found' }, { status: 404 })
+  })
+}
+
+async function setup() {
+  const user = userEvent.setup()
+  render(<App />)
+  await screen.findByText(/开发环境/)
+  return user
+}
+
+async function openTraces(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByText('追踪查看'))
+  return screen.getByRole('main', { name: '追踪查看' })
+}
+
+describe('追踪查看页', () => {
+  it('切换视图不打断运行调试，列表分页并带时间范围查询', async () => {
+    tracing()
+    const user = await setup()
+    expect(urls().some((url) => url.startsWith('/traces'))).toBe(false)
+    const view = await openTraces(user)
+    expect(view.hidden).toBe(false)
+    // 切换后运行调试区只是隐藏，仍然保留在页面中。
+    const workbench = screen.getByRole('region', { name: '输入与运行', hidden: true })
+    expect(workbench.closest('[hidden]')).not.toBeNull()
+    const rows = await waitFor(() => screen.getAllByRole('row'))
+    expect(rows.map((row) => row.textContent).join('|')).toContain('beta.arun')
+    expect(rows[2]?.textContent).toContain('出错')
+    const query = urls().find((url) => url.startsWith('/traces?'))!
+    const params = new URL(query, 'http://localhost').searchParams
+    expect(params.get('page')).toBe('1')
+    // 默认查看最近一天的追踪。
+    const ago = Date.now() - Date.parse(params.get('start_time')!)
+    expect(ago).toBeGreaterThan(0)
+    expect(ago).toBeLessThan(864e5 + 60e3)
+    // 分段控件的单选框不直接接收鼠标事件，点击它所在的标签。
+    await user.click(within(view).getByRole('radio', { name: '出错' }).closest('label')!)
+    await waitFor(() => {
+      const last = urls().filter((url) => url.startsWith('/traces?')).at(-1)!
+      expect(new URL(last, 'http://localhost').searchParams.get('status')).toBe('ERROR')
+    })
+    // 只有一页时不能继续向后翻页。
+    expect((within(view).getByRole('button', { name: '下一页' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(within(view).queryByText('服务未启用追踪')).toBeNull()
+    // 视图切换位于顶栏，切换后运行调试区恢复显示，追踪页面保留但被隐藏。
+    await user.click(screen.getByText('运行调试'))
+    expect(document.querySelector<HTMLElement>('main.traces')?.hidden).toBe(true)
+    expect(workbench.closest('[hidden]')).toBeNull()
+  })
+
+  it('选中追踪后显示用量、调用树和环节的输入输出', async () => {
+    tracing()
+    const user = await setup()
+    const view = await openTraces(user)
+    await user.click(await within(view).findByRole('button', { name: 'alpha.arun' }))
+    const usageList = (await within(view).findByText('输入 Token')).closest('dl')!
+    expect(usageList?.textContent).toContain('16')
+    expect(usageList?.textContent).toContain('1 次，失败 1')
+    expect(usageList?.textContent).toContain('2 / 2 轮有用量')
+    const detail = within(view).getByRole('region', { name: '追踪详情' })
+    expect(detail.textContent).toContain('trace-01')
+    expect(detail.textContent).toContain('run-1')
+    expect(within(detail).getByText('本次运行的输入与输出').closest('details')?.open).toBe(false)
+    const structure = within(detail).getByText('lookup')
+    await user.click(structure)
+    const node = within(detail).getByRole('complementary', { name: '环节详情' })
+    // JSON 文本按缩进显示，参数值保持原样。
+    expect(node.textContent).toMatch(/"value":\s*"synthetic-arg"/)
+    expect(node.textContent).toContain('synthetic-error')
+    expect(within(node).getByRole('heading', { name: '错误' })).toBeTruthy()
+    await user.click(within(detail).getByText('alpha.model'))
+    const model = within(detail).getByRole('complementary', { name: '环节详情' })
+    // 嵌套在模型消息里的 JSON 会展开，中文直接显示而不是转义码。
+    expect(model.textContent).toContain('结构化结果')
+    expect(model.textContent).not.toContain('\\u7ed3')
+    expect(model.textContent).toContain('"role": "assistant"')
+    await user.click(within(detail).getByText('本次运行的输入与输出'))
+    expect(within(detail).getByText('synthetic-input')).toBeTruthy()
+    // 用量读取失败时仍然展示调用过程。
+    expect(within(detail).queryByText('这条追踪没有并入用量记录')).toBeNull()
+  })
+
+  it('从运行诊断按请求 ID 打开追踪，令牌只出现在请求头', async () => {
+    request.mockImplementationOnce(() => Promise.resolve(Response.json({ ...health, auth_required: true })))
+    serve((url, init) => {
+      if (url === '/api/alpha/agui') {
+        const { runId, threadId } = JSON.parse(String(init?.body))
+        const events = [
+          { type: 'RUN_STARTED', runId, threadId },
+          { type: 'TEXT_MESSAGE_START', messageId: 'm' },
+          { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: '{"value":"返回内容"}' },
+          { type: 'TEXT_MESSAGE_END', messageId: 'm' },
+          { type: 'RUN_FINISHED', runId, threadId },
+        ]
+        return new Response(events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''), {
+          headers: { 'Content-Type': 'text/event-stream', 'X-Correlation-ID': 'trace-01' },
+        })
+      }
+      if (url.startsWith('/traces?')) return Response.json(page)
+      if (url === '/traces/' + traceId) return Response.json({ ...summary, tree })
+      if (url === '/api/v1/traces/usage?trace_id=' + traceId) return Response.json(usage)
+      if (url === '/api/v1/traces/lookup?correlation_id=trace-01') return Response.json(usage)
+      return Response.json({}, { status: 404 })
+    })
+    const user = await setup()
+    fireEvent.change(screen.getByLabelText('服务令牌'), { target: { value: 'private-token' } })
+    await user.click(screen.getByRole('button', { name: /加载入口/ }))
+    await screen.findByText('输入正文')
+    fireEvent.change(screen.getByLabelText('输入正文'), { target: { value: 'synthetic-input' } })
+    await user.click(screen.getByRole('button', { name: '运行 Agent' }))
+    await screen.findByText('已完成')
+    await user.click(screen.getByRole('button', { name: '运行诊断' }))
+    await user.click(screen.getByRole('button', { name: '查看追踪' }))
+    const view = await screen.findByRole('main', { name: '追踪查看' })
+    await waitFor(() => expect(within(view).getByRole('region', { name: '追踪详情' }).textContent).toContain('alpha.arun'))
+    expect(urls()).toContain('/api/v1/traces/lookup?correlation_id=trace-01')
+    const traceCalls = request.mock.calls.filter(([input]) => String(input).includes('/traces'))
+    expect(traceCalls.length).toBeGreaterThan(2)
+    for (const [, init] of traceCalls) {
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer private-token')
+    }
+    expect(urls().join(' ')).not.toContain('private-token')
+    // 运行诊断里不出现追踪中的输入输出。
+    expect(screen.getByRole('region', { name: '本次运行诊断', hidden: true }).textContent).not.toContain('返回内容')
+  })
+
+  it('未启用、存储不可用和数据不符合约定时给出固定提示', async () => {
+    tracing({ list: 404 })
+    let user = await setup()
+    let view = await openTraces(user)
+    expect(await within(view).findByText('服务未启用追踪')).toBeTruthy()
+    // 写明当前环境的环境文件，以及没有该文件时从哪个模板复制。
+    expect(view.textContent).toContain('AGENT_TRACE_ENABLED=true')
+    expect(view.textContent).toContain('backend/app/config/dev.env')
+    expect(view.textContent).toContain('dev.env.example')
+    cleanup()
+    request.mockClear()
+    tracing({ list: 503 })
+    user = await setup()
+    view = await openTraces(user)
+    expect(await within(view).findByText('追踪存储未启用或暂时不可用')).toBeTruthy()
+    cleanup()
+    request.mockClear()
+    tracing({ list: 'invalid' })
+    user = await setup()
+    view = await openTraces(user)
+    expect(await within(view).findByText(/追踪数据不符合约定/)).toBeTruthy()
+    expect(view.textContent).not.toContain('private-broken')
+  })
+
+  it('按请求 ID 查找，找不到时不改动当前选择', async () => {
+    tracing({ usage: false })
+    const user = await setup()
+    const view = await openTraces(user)
+    const search = within(view).getByRole('searchbox', { name: '按请求 ID 查找追踪' })
+    await user.type(search, 'missing-01')
+    await user.click(within(view).getByRole('button', { name: /查\s*找/ }))
+    expect(urls()).toContain('/api/v1/traces/lookup?correlation_id=missing-01')
+    await waitFor(() => expect(screen.getByText(/没有找到该请求的追踪/)).toBeTruthy())
+    expect(within(view).queryByRole('region', { name: '追踪详情' })?.textContent).toContain('选择一条追踪')
+    await user.clear(search)
+    await user.type(search, 'trace-01')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(within(view).getByRole('region', { name: '追踪详情' }).textContent).toContain('alpha.arun'))
+    expect(within(view).getByText(/这条追踪没有并入用量记录/)).toBeTruthy()
+  })
+
+  it('服务未启用追踪时，按请求 ID 查找只由横幅说明原因，不重复弹出提示', async () => {
+    tracing({ list: 404 })
+    const user = await setup()
+    const view = await openTraces(user)
+    expect(await within(view).findByText('服务未启用追踪')).toBeTruthy()
+    const search = within(view).getByRole('searchbox', { name: '按请求 ID 查找追踪' })
+    await user.type(search, 'trace-01')
+    await user.click(within(view).getByRole('button', { name: /查\s*找/ }))
+    await waitFor(() => expect(urls()).toContain('/api/v1/traces/lookup?correlation_id=trace-01'))
+    // 等查找请求处理完毕，同一原因不应再出现第二条提示。
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(screen.queryByText(/没有找到该请求的追踪/)).toBeNull()
+    expect(within(view).getByText('服务未启用追踪')).toBeTruthy()
+  })
+
+  it('列表已提示存储不可用时，查找失败不再重复弹出', async () => {
+    tracing({ list: 503 })
+    const user = await setup()
+    const view = await openTraces(user)
+    expect(await within(view).findByText('追踪存储未启用或暂时不可用')).toBeTruthy()
+    const search = within(view).getByRole('searchbox', { name: '按请求 ID 查找追踪' })
+    await user.type(search, 'trace-01')
+    await user.click(within(view).getByRole('button', { name: /查\s*找/ }))
+    await waitFor(() => expect(urls()).toContain('/api/v1/traces/lookup?correlation_id=trace-01'))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(screen.queryByText('追踪存储暂时不可用')).toBeNull()
+  })
+
+  it('调用过程正常但运行失败时，详情标明运行结果和失败类别', async () => {
+    const failed = {
+      ...usage, outcome: 'error', error_code: 'OUTPUT_VALIDATION_FAILED', error_type: 'ValidationError',
+    }
+    const failedTree = [span('root', 'alpha.arun', 'AGENT', {
+      status: 'OK', input: 'synthetic-input', output: '{"value":0}',
+      spans: [span('result', 'run.failed', 'UNKNOWN', { status: 'ERROR', error: '输出校验未通过（OUTPUT_VALIDATION_FAILED）' })],
+    })]
+    serve((url) => {
+      if (url.startsWith('/traces?')) return Response.json(page)
+      if (url === '/traces/' + traceId) {
+        return Response.json({ ...summary, status: 'ERROR', tree: failedTree })
+      }
+      if (url === '/api/v1/traces/usage?trace_id=' + traceId) return Response.json(failed)
+      return Response.json({ detail: 'not found' }, { status: 404 })
+    })
+    const user = await setup()
+    const view = await openTraces(user)
+    await user.click(await within(view).findByRole('button', { name: 'alpha.arun' }))
+    const detail = within(view).getByRole('region', { name: '追踪详情' })
+    expect(await within(detail).findByText(/运行结果：出错/)).toBeTruthy()
+    const outcome = within(detail).getByRole('status')
+    expect(outcome.textContent).toBe('运行结果：出错 · OUTPUT_VALIDATION_FAILED（ValidationError）')
+    expect((within(detail).getByText('总耗时').closest('div') as HTMLElement).textContent).toContain('42 ms')
+    // 平台追加的结果环节按名称标注，不显示内部类型。
+    expect(within(detail).getByText('结果')).toBeTruthy()
+    expect(within(detail).queryByText('环节')).toBeNull()
+  })
+})

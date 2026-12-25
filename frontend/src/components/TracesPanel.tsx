@@ -1,0 +1,343 @@
+import { ReloadOutlined } from '@ant-design/icons'
+import { Alert, App, Button, Input, Segmented, Spin, Tag, Typography } from 'antd'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Unauthorized } from '../api/client'
+import type { Health } from '../api/protocol'
+import {
+  getTrace, getTraceUsage, listTraces, lookupTrace, traceOutcomeNames, traceStatusNames, traceTypeName, TraceError,
+} from '../api/traces'
+import type { TraceDetail, TraceNode, TracePage, TraceSummary, TraceUsage } from '../api/traces'
+
+interface Props {
+  token: string
+  hidden: boolean
+  // 当前环境决定环境文件的名称，用于说明如何开启追踪。
+  profile: Health['profile']
+  // 从运行诊断带入的请求 ID。序号变化时重新查找，即使两次是同一个 ID。
+  lookup?: { id: string; seq: number }
+  lock: (error: string) => void
+}
+
+type Range = '30m' | '1h' | '6h' | '1d' | '7d' | 'all'
+type StatusFilter = 'ALL' | 'OK' | 'ERROR'
+
+const ranges: { value: Range; label: string }[] = [
+  { value: '30m', label: '30 分钟' }, { value: '1h', label: '1 小时' }, { value: '6h', label: '6 小时' },
+  { value: '1d', label: '1 天' }, { value: '7d', label: '7 天' }, { value: 'all', label: '全部' },
+]
+const statuses: { value: StatusFilter; label: string }[] = [
+  { value: 'ALL', label: '全部状态' }, { value: 'OK', label: '成功' }, { value: 'ERROR', label: '出错' },
+]
+const rangeMs: Record<Range, number> = {
+  '30m': 30 * 60e3, '1h': 36e5, '6h': 6 * 36e5, '1d': 864e5, '7d': 7 * 864e5, all: 0,
+}
+const rangeValues = ranges.map(({ value }) => value)
+const statusValues = statuses.map(({ value }) => value)
+const clock = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
+const when = (value: string) => clock.format(new Date(value))
+const has = (value: number | null | undefined): value is number => value !== undefined && value !== null
+const isTraceError = (error: unknown): error is TraceError => error instanceof TraceError
+const notFound = '没有找到该请求的追踪。追踪按批写入，请稍后重试'
+
+// 分段控件返回的是字符串，只接受页面声明的选项。
+function pick<T extends string>(value: string, allowed: readonly T[]): T {
+  const found = allowed.find((item) => item === value)
+  if (!found) throw new Error('未知的追踪筛选选项')
+  return found
+}
+
+const readableLimit = 100_000
+
+// 追踪里的输入输出是 JSON 文本，模型消息的正文里往往还嵌套一层 JSON。展开后缩进显示，中文才不会被转义。
+function readable(text: string | undefined) {
+  if (text === undefined) return '（无）'
+  if (text.length > readableLimit) return text
+  const unwrap = (value: unknown, depth: number): unknown => {
+    if (typeof value === 'string' && depth > 0) {
+      try {
+        return unwrap(JSON.parse(value), depth - 1)
+      } catch {
+        return value
+      }
+    }
+    if (Array.isArray(value)) return value.map((item) => unwrap(item, depth))
+    if (value !== null && typeof value === 'object')
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, unwrap(item, depth)]))
+    return value
+  }
+  try {
+    return JSON.stringify(unwrap(JSON.parse(text), 2), null, 2)
+  } catch {
+    return text
+  }
+}
+
+function flatten(roots: TraceNode[]) {
+  const rows: { node: TraceNode; depth: number }[] = []
+  const visit = (node: TraceNode, depth: number) => {
+    rows.push({ node, depth })
+    node.spans?.forEach((child) => visit(child, depth + 1))
+  }
+  roots.forEach((root) => visit(root, 0))
+  return rows
+}
+
+// 调用树的层级固定展开，用带缩进的列表代替树形控件，避免为此引入体积较大的组件。
+function TreeList({ rows, selected, onSelect }: {
+  rows: { node: TraceNode; depth: number }[]
+  selected?: string
+  onSelect: (id: string) => void
+}) {
+  return (
+    <ul className="trace-tree" role="tree" aria-label="调用树">
+      {rows.map(({ node, depth }) => (
+        <li key={node.id} role="treeitem" aria-level={depth + 1} aria-selected={selected === node.id}
+          tabIndex={0}
+          onClick={() => onSelect(node.id)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              onSelect(node.id)
+            }
+          }}>
+          <span className="trace-node-title" style={{ paddingLeft: depth * 14 }}>
+            <Tag>{traceTypeName(node)}</Tag>
+            <span className="trace-node-name">{node.name}</span>
+            <small>{node.duration}</small>
+            {node.status === 'ERROR' && <Tag color="error">出错</Tag>}
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function Usage({ usage }: { usage?: TraceUsage }) {
+  const tokens = (value: number | null | undefined) => has(value) ? value : '—'
+  const items = [
+    ['输入 Token', tokens(usage?.input_tokens)],
+    ['输出 Token', tokens(usage?.output_tokens)],
+    ['缓存读取', tokens(usage?.cache_read_tokens)],
+    ['推理 Token', tokens(usage?.reasoning_tokens)],
+    ['模型调用', has(usage?.model_calls) ? (usage?.metered_calls ?? 0) + ' / ' + usage?.model_calls + ' 轮有用量' : '—'],
+    ['工具调用', has(usage?.tool_calls) ? usage?.tool_calls + ' 次' + (usage?.tool_errors ? '，失败 ' + usage.tool_errors : '') : '—'],
+    ['首 Token', has(usage?.ttft_ms) ? usage?.ttft_ms + ' ms' : '—'],
+    ['总耗时', has(usage?.duration_ms) ? usage?.duration_ms + ' ms' : '—'],
+  ] as const
+  return (
+    <dl className="trace-usage">
+      {items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+    </dl>
+  )
+}
+
+export function TracesPanel({ token, hidden, profile, lookup, lock }: Props) {
+  const { message } = App.useApp()
+  const [range, setRange] = useState<Range>('1d')
+  const [status, setStatus] = useState<StatusFilter>('ALL')
+  const [page, setPage] = useState(1)
+  const limit = 10
+  const [revision, setRevision] = useState(0)
+  const [list, setList] = useState<{ page?: TracePage; error?: string }>({})
+  // 按请求 ID 查找失败时据此判断列表是否已说明原因，避免同一故障提示两次。
+  const listError = useRef<string | undefined>(undefined)
+  listError.current = list.error
+  const [loading, setLoading] = useState(true)
+  const [search, setSearch] = useState('')
+  const [selected, setSelected] = useState<{ id: string }>()
+  const [detail, setDetail] = useState<{ trace?: TraceDetail; usage?: TraceUsage; error?: string }>({})
+  const [nodeId, setNodeId] = useState<string>()
+
+  function explain(error: unknown) {
+    // 校验失败或网络异常不回显原文，只提示核对服务版本和代理。
+    return isTraceError(error) ? error.message : '追踪数据不符合约定，请检查服务版本和代理配置'
+  }
+
+  function timeWindow() {
+    if (range === 'all') return { start: undefined, end: undefined }
+    return { start: new Date(Date.now() - rangeMs[range]).toISOString(), end: undefined }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setLoading(true)
+    const { start, end } = timeWindow()
+    listTraces({ page, limit, status: status === 'ALL' ? undefined : status, start, end }, token, controller.signal)
+      .then((result) => setList({ page: result }))
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return
+        if (error instanceof Unauthorized) lock(error.message)
+        else setList({ error: explain(error) })
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+    // 预设范围换算为相对当前的时间，只在筛选条件变化时重新查询。
+  }, [page, limit, status, range, revision, token])
+
+  useEffect(() => {
+    if (!selected) return
+    const controller = new AbortController()
+    setDetail({})
+    setNodeId(undefined)
+    getTrace(selected.id, token, controller.signal)
+      .then(async (trace) => {
+        // 用量只是补充信息，读取失败时仍然展示调用过程。
+        const usage = await getTraceUsage(selected.id, token, controller.signal).catch(() => undefined)
+        if (!controller.signal.aborted) setDetail({ trace, usage })
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return
+        if (error instanceof Unauthorized) lock(error.message)
+        else setDetail({ error: explain(error) })
+      })
+    return () => controller.abort()
+  }, [selected, token, lock])
+
+  // 运行诊断和搜索框共用同一套查找与失败处理。
+  const openLookup = useCallback((id: string, signal: AbortSignal) => {
+    lookupTrace(id, token, signal)
+      .then((found) => {
+        if (signal.aborted) return
+        if (found) setSelected({ id: found.trace_id })
+        else void message.info(notFound)
+      })
+      .catch((error: unknown) => {
+        if (signal.aborted) return
+        if (error instanceof Unauthorized) lock(error.message)
+        else if (isTraceError(error) && (error.kind === 'disabled' || listError.current)) {
+          // 未启用时列表必然失败，由横幅说明如何开启。列表已有故障提示时不重复弹出。
+          if (error.kind === 'disabled') setList({ error: error.message })
+        } else void message.error(explain(error))
+      })
+  }, [token, lock, message])
+
+  useEffect(() => {
+    if (!lookup) return
+    const controller = new AbortController()
+    openLookup(lookup.id, controller.signal)
+    return () => controller.abort()
+  }, [lookup, openLookup])
+
+  const rows = useMemo(() => detail.trace && flatten(detail.trace.tree), [detail.trace])
+  const node = rows?.find(({ node }) => node.id === nodeId)?.node
+  const trace = detail.trace
+  const runId = trace?.run_id ?? detail.usage?.run_id
+
+  return (
+    <main className="frame workspace traces" hidden={hidden} aria-label="追踪查看">
+      <div className="intro">
+        <div>
+          <h1>追踪查看</h1>
+          <p>查看每次运行的调用过程、模型与工具的输入输出，以及 Token 和工具调用统计。</p>
+        </div>
+      </div>
+      <div className="trace-toolbar">
+        <label htmlFor="trace-range">时间范围</label>
+        <Segmented id="trace-range" className="trace-range" value={range} options={ranges}
+          onChange={(value) => { setRange(pick(value, rangeValues)); setPage(1) }} />
+        <label htmlFor="trace-status">状态</label>
+        <Segmented id="trace-status" value={status} options={statuses}
+          onChange={(value) => { setStatus(pick(value, statusValues)); setPage(1) }} />
+        <Input.Search className="trace-search" aria-label="按请求 ID 查找追踪" placeholder="输入请求 ID，打开对应的追踪"
+          value={search} allowClear enterButton="查找" onChange={(event) => setSearch(event.target.value)}
+          onSearch={(value) => {
+            const id = value.trim()
+            if (id) openLookup(id, new AbortController().signal)
+          }} />
+        <Button icon={<ReloadOutlined aria-hidden="true" />} aria-label="刷新追踪" title="刷新"
+          onClick={() => setRevision((value) => value + 1)} />
+      </div>
+      {list.error ? (
+        <Alert showIcon type="error" title={list.error}
+          description={list.error === '服务未启用追踪'
+            ? `在 backend/app/config/${profile}.env 中设置 AGENT_TRACE_ENABLED=true，重启服务后这里会显示追踪记录。`
+              + ` 没有该文件时，先从同目录的 ${profile}.env.example 复制一份。` : undefined} />
+      ) : (
+        <div className="trace-grid">
+          <section className="panel trace-list" aria-label="追踪列表">
+            <h2>追踪列表</h2>
+            {loading ? <div className="trace-loading"><Spin size="small" /> 正在加载追踪</div>
+              : !list.page?.data.length ? <p className="muted trace-empty">所选范围内没有追踪记录</p>
+              : <>
+                <table className="trace-table">
+                  <thead><tr><th>入口运行</th><th>状态</th><th>耗时</th><th>开始时间</th><th>环节</th></tr></thead>
+                  <tbody>{list.page.data.map((item: TraceSummary) => (
+                    <tr key={item.trace_id} aria-selected={selected?.id === item.trace_id} onClick={() => setSelected({ id: item.trace_id })}>
+                      <td><button type="button" onClick={() => setSelected({ id: item.trace_id })}>{item.name}</button></td>
+                      <td><Tag color={item.status === 'ERROR' ? 'error' : 'success'}>{traceStatusNames[item.status]}</Tag></td>
+                      <td>{item.duration}</td>
+                      <td>{when(item.start_time)}</td>
+                      <td>{item.total_spans}{item.error_count ? <span className="trace-errors"> · 出错 {item.error_count}</span> : null}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+                <div className="trace-pager">
+                  <span className="muted">共 {list.page.meta.total_count} 条 · 第 {page} / {list.page.meta.total_pages} 页</span>
+                  <Button size="small" aria-label="上一页" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</Button>
+                  <Button size="small" aria-label="下一页" disabled={page >= list.page.meta.total_pages}
+                    onClick={() => setPage(page + 1)}>下一页</Button>
+                </div>
+              </>}
+          </section>
+          <section className="panel trace-detail" aria-label="追踪详情">
+            {!selected ? <p className="muted trace-placeholder">选择一条追踪，查看调用过程和用量</p>
+              : detail.error ? <Alert showIcon type="error" title={detail.error} />
+              : !trace ? <div className="trace-loading"><Spin size="small" /> 正在加载追踪详情</div>
+              : <>
+                <header className="trace-head">
+                  <div className="trace-title">
+                    <h2>{trace.name}</h2>
+                    <Tag color={trace.status === 'ERROR' ? 'error' : 'success'}>{traceStatusNames[trace.status]}</Tag>
+                    <span>{trace.duration}</span>
+                    <span>{when(trace.start_time)}</span>
+                  </div>
+                  <Usage usage={detail.usage} />
+                  {!detail.usage && <p className="muted">这条追踪没有并入用量记录，只展示调用过程。</p>}
+                  {/* 调用过程全部正常时，输出校验等平台侧的失败只记录在运行结果里。 */}
+                  {detail.usage?.outcome && detail.usage.outcome !== 'success' && (
+                    <p className="trace-outcome" role="status">
+                      运行结果：{traceOutcomeNames[detail.usage.outcome]}
+                      {detail.usage.error_code && <> · <code>{detail.usage.error_code}</code></>}
+                      {detail.usage.error_type && `（${detail.usage.error_type}）`}
+                    </p>
+                  )}
+                  <p className="trace-ids">
+                    <span>追踪 ID <Typography.Text className="trace" copyable={{ text: trace.trace_id }}>{trace.trace_id.slice(0, 12)}</Typography.Text></span>
+                    {detail.usage?.correlation_id && <span>请求 ID <Typography.Text className="trace" copyable={{ text: detail.usage.correlation_id }}>{detail.usage.correlation_id}</Typography.Text></span>}
+                    {runId && <span>运行 ID <Typography.Text className="trace" copyable={{ text: runId }}>{runId}</Typography.Text></span>}
+                  </p>
+                </header>
+                <details className="trace-io">
+                  <summary>本次运行的输入与输出</summary>
+                  <h3>输入</h3><pre>{readable(trace.input)}</pre>
+                  <h3>输出</h3><pre>{readable(trace.output)}</pre>
+                </details>
+                <p className="trace-count">共 {trace.total_spans} 个环节，点击查看输入与输出</p>
+                <div className="trace-body">
+                  <div className="trace-structure">
+                    {rows && <TreeList rows={rows} selected={nodeId} onSelect={setNodeId} />}
+                  </div>
+                  <aside className="trace-node" aria-label="环节详情">
+                    {!node ? <p className="muted">选择一个环节，查看它的输入、输出和错误。</p> : (
+                      <>
+                        <div className="trace-title">
+                          <Tag>{traceTypeName(node)}</Tag>
+                          <h3>{node.name}</h3>
+                          <Tag color={node.status === 'ERROR' ? 'error' : 'success'}>{traceStatusNames[node.status]}</Tag>
+                        </div>
+                        <p className="muted">{node.duration} · {when(node.start_time)} 至 {when(node.end_time)}</p>
+                        <h4>输入</h4>
+                        <pre>{readable(node.input)}</pre>
+                        <h4>{node.error ? '错误' : '输出'}</h4>
+                        <pre>{readable(node.error ?? node.output)}</pre>
+                      </>
+                    )}
+                  </aside>
+                </div>
+              </>}
+          </section>
+        </div>
+      )}
+    </main>
+  )
+}

@@ -9,26 +9,31 @@ from fastapi import Depends, FastAPI
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import api_router, run_error_response
+from .api import api_router, run_error_response, traces_router
 from .api.control import cancel_endpoint
 from .api.events import PlatformAGUI
 from .api.middleware import RequestMiddleware, validate_native_message
 from .core.config import APP_DIR, Settings
 from .core.observability import configure_agno_logging, log_event
-from .core.tracing import trace_store
+from .core.tracing import content_store, trace_database, trace_store
 from .harness.deadline import RunDeadline
 from .harness.execution import RunError
 from .models import check_model_access
 from .registry import build_registry
 
 
-def _hide_unavailable_routes(app: FastAPI, agent_os: AgentOS) -> None:
+def _hide_unavailable_routes(
+    app: FastAPI, agent_os: AgentOS, *, platform_traces: bool = False
+) -> None:
     # Agno 2.5.5 无条件装配存储路由。按框架模块筛选，保留平台自定义路径和执行接口。
     disabled = set()
     if not agent_os.dbs:
         disabled.update({"session", "memory", "evals", "database", "metrics", "traces"})
     if not agent_os.knowledge_instances:
         disabled.add("knowledge")
+    if platform_traces:
+        # 追踪查询统一由平台从内容级追踪库提供，避免与组件自带的会话库路由重复。
+        disabled.add("traces")
 
     def available(route) -> bool:
         module = getattr(getattr(route, "endpoint", None), "__module__", "")
@@ -49,6 +54,9 @@ def _hide_unavailable_routes(app: FastAPI, agent_os: AgentOS) -> None:
 def create_app(settings: Settings) -> FastAPI:
     configure_agno_logging()
     registry = build_registry(settings)
+    tracing_on = bool(registry) and settings.trace_enabled and bool(settings.trace_sample_rate)
+    # 只登记追踪库对象，连接在启动时检查。关闭追踪时不提供查询接口。
+    trace_db = trace_database(settings) if tracing_on else None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -65,21 +73,27 @@ def create_app(settings: Settings) -> FastAPI:
                 **fields,
             )
             raise
-        async with trace_store(settings, has_entries=bool(registry)) as tracer:
-            app.state.run_tracer = tracer
-            log_event(
-                "service.ready",
-                entry_count=len(registry),
-                port=settings.port,
-                trace_enabled=tracer is not None,
-                trace_sample_rate=settings.trace_sample_rate if tracer else 0,
-                **fields,
-            )
-            try:
-                yield
-            finally:
-                app.state.run_tracer = None
-                log_event("service.stopping", **fields)
+        try:
+            async with trace_store(settings, has_entries=bool(registry)) as tracer:
+                app.state.run_tracer = tracer
+                async with content_store(settings, trace_db, has_entries=bool(registry)) as store:
+                    app.state.trace_store = store
+                    log_event(
+                        "service.ready",
+                        entry_count=len(registry),
+                        port=settings.port,
+                        trace_enabled=tracer is not None,
+                        trace_sample_rate=settings.trace_sample_rate if tracer else 0,
+                        trace_backend=(
+                            ("postgres" if settings.trace_db_url else "sqlite") if store else None
+                        ),
+                        **fields,
+                    )
+                    yield
+        finally:
+            app.state.trace_store = None
+            app.state.run_tracer = None
+            log_event("service.stopping", **fields)
 
     docs = settings.profile != "prod"
     base = FastAPI(
@@ -107,12 +121,17 @@ def create_app(settings: Settings) -> FastAPI:
             base_app=base,
             on_route_conflict="error",
             settings=AgnoAPISettings(env=settings.profile, docs_enabled=docs, os_security_key=None),
+            cors_allowed_origins=list(settings.trace_dashboard_origins),
             telemetry=False,
             tracing=False,
         )
         app = os.get_app()
-        _hide_unavailable_routes(app, os)
+        _hide_unavailable_routes(app, os, platform_traces=tracing_on)
         app.state.active_runs = {}
+        # 追踪库只用于查询，不作为 AgentOS 的默认会话库。路由在筛选之后登记，沿用 Agno 的路径。
+        if tracing_on:
+            app.state.trace_store = None
+            app.include_router(traces_router(trace_db))
         for kind in sorted({entry.kind for entry in registry}):
             app.add_api_route(
                 f"/{kind}s/{{entry_id}}/runs/{{run_id}}/cancel",

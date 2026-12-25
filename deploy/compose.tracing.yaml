@@ -1,8 +1,7 @@
-# 显式启用本机追踪，保留各环境的 SQLite 数据。采样率仍从所选环境文件读取。
+# 追踪默认开启，不挂载时追踪库只保留在容器内。本文件把各环境的 SQLite 追踪库保留到宿主机的
+# backend/logs/traces，重建容器后记录仍然保留。采样率和存储类型仍从所选环境文件读取。
 services:
   agent:
-    environment:
-      AGENT_TRACE_ENABLED: "true"
     volumes:
       - type: bind
         source: ./backend/logs/traces

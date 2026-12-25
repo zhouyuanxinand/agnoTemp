@@ -19,7 +19,7 @@ from openinference.instrumentation.agno import AgnoInstrumentor
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from probe import ProbeModel, agui, probe_spec
+from probe import ProbeModel, agui, probe_spec, tool_team
 
 from app import registry
 from app.api.middleware import RequestMiddleware
@@ -431,6 +431,36 @@ async def test_custom_agno_model_uses_run_metrics(service_logs):
         assert result.content.value == "ok"
     [summary] = service_logs("run.finished")
     assert (summary["input_tokens"], summary["output_tokens"]) == (11, 4)
+
+
+async def test_failed_details_are_logged_at_warning(settings, monkeypatch, service_logs):
+    # 失败的明细按 WARNING 输出，默认级别下不必开 DEBUG 就能看到出错的环节。成功的明细仍只在 DEBUG。
+    def lookup(agent, value):
+        # 第二个成员收到可恢复的错误，整次运行仍然成功。
+        if agent.id == "reader_b":
+            raise ValueError("private-tool-detail")
+        return "synthetic-result"
+
+    monkeypatch.setattr(registry, "ENTRIES", (tool_team(lookup, []),))
+    app = create_app(settings)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        reply = await client.post("/api/group", json={"text": "synthetic-body"})
+        assert reply.status_code == 200
+    tools = service_logs("tool.finished")
+    [failed] = [row for row in tools if row["outcome"] == "error"]
+    assert (failed["level"], failed["tool_name"], failed["component_id"]) == (
+        "WARNING",
+        "lookup",
+        "reader_b",
+    )
+    # 默认级别下只出现失败的明细，且不含工具抛出的原文。
+    assert [row for row in tools if row["outcome"] == "success"] == []
+    assert "private-tool-detail" not in json.dumps(tools, ensure_ascii=False)
+    [result] = service_logs("run.finished")
+    assert result["outcome"] == "success" and result["tool_errors"] == 1
 
 
 async def test_abandoned_stream_does_not_capture_the_next_run(service_logs):

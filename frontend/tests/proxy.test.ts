@@ -40,6 +40,11 @@ it('两个代理按最长路径段匹配，保留回跳的 Host 和端口', () =
     expect(target('/api/files-extra')).toMatchObject({ target: 'http://127.0.0.1:7777' })
     expect(target('/apiary')).toBeUndefined()
     expect(target('/home/index.html')).toBeUndefined()
+    // 追踪查询沿用 Agno 的路径，同样受路径段边界约束。
+    expect(target('/traces?limit=20')).toMatchObject({ target: 'http://127.0.0.1:7777' })
+    expect(target('/traces/' + 'a'.repeat(32))).toMatchObject({ target: 'http://127.0.0.1:7777' })
+    expect(target('/trace_session_stats')).toMatchObject({ target: 'http://127.0.0.1:7777' })
+    expect(target('/traces-extra')).toBeUndefined()
   }
 })
 

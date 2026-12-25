@@ -58,6 +58,7 @@ class RequestMiddleware:
         self.environment = settings.profile
         self.provider = settings.model_provider
         self.log_health_checks = settings.log_health_checks
+        self.dashboard_origins = frozenset(settings.trace_dashboard_origins)
         self.protocols = protocols
         self.native = native or {}
 
@@ -90,6 +91,8 @@ class RequestMiddleware:
 
         request_id = public_id("x-correlation-id") or uuid4().hex
         gateway_id = public_id("x-gateway-id")
+        # 只对登记的仪表盘来源放行跨域。预检请求按浏览器约定不携带令牌，交给内层跨域中间件应答。
+        dashboard = headers.get("origin") in self.dashboard_origins
         context = RequestContext(
             request_id,
             self.environment,
@@ -109,6 +112,10 @@ class RequestMiddleware:
                 status = message["status"]
                 outgoing = MutableHeaders(scope=message)
                 outgoing["x-correlation-id"] = request_id
+                if dashboard:
+                    # 本中间件直接应答的拒绝结果同样需要跨域头，浏览器才能读到请求 ID。
+                    outgoing["access-control-allow-origin"] = headers["origin"]
+                    outgoing["vary"] = "Origin"
                 if status in {401, 403}:
                     outgoing["x-error-code"] = "AUTH_FAILED"
                 elif status == 422:
@@ -126,6 +133,13 @@ class RequestMiddleware:
             await send(message)
 
         try:
+            if (
+                scope.get("method") == "OPTIONS"
+                and dashboard
+                and "access-control-request-method" in headers
+            ):
+                await self.app(scope, receive, send_with_id)
+                return
             if not self._authorized(path, headers):
                 if scope["type"] == "websocket":
                     status = 403

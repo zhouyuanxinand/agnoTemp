@@ -112,7 +112,7 @@ GitHub、Forgejo 和本机共用 [CI 用例清单](ci.py)。[工作流测试](go
 | `registry` | 注册、路由、输入映射与实际清单 |
 | `protocols` | 空项目、鉴权、结构化输出、AG-UI 与原生流终态 |
 | `runtime` | 配置、OpenAI 兼容和 Azure 模拟传输、组合执行、工具、运行控制与可观测性 |
-| `workbench` | 前端组件、请求契约、流式事件和代理 |
+| `workbench` | 前端组件、请求契约、流式事件、代理和追踪查看页 |
 | `current`、`handbook` | 当前入口联调、手册示例测试和构建 |
 
 工作流使用 Ubuntu、Git、Python 3.13、uv、Node.js 22 和 pnpm。从项目根目录用 Bash 执行。Windows 可用 Git Bash。若本机 Python 版本不同，在以 `python -X utf8` 开头的命令前加 `uv run`，由根目录 `.python-version` 选择 3.13。
@@ -156,7 +156,7 @@ uv run python scripts/check_env.py --require-docker
 uv run --project backend --locked python -X utf8 -m tests check tests.scaffold.test_delivery.DeliveryTest.test_handbook_deployment
 ```
 
-完整演练只在临时副本登记手册中的四个入口，使用独立端口。依次验证 Vite 代理、接口与 React 联调、串行与并发 JSONL 评测、响应头与日志及 SQLite 追踪联查、按协议分组的阶段汇总。记录入口清单与 multipart 基线，再构建独立 Compose 项目，对比两端契约并核对入口和分块缓存策略、网关与应用日志的关联、413 拒绝记录、部署页面及容器退出码 0。结束时清理本次副本、容器、网络与项目镜像。演练使用内置 `local` 模型，不复制本机密钥。日常 CI 只运行上面的定向检查。
+完整演练只在临时副本登记手册中的四个入口，使用独立端口。依次验证 Vite 代理、接口与 React 联调、串行与并发 JSONL 评测、响应头与日志及 SQLite 追踪联查、按协议分组的阶段汇总。记录入口清单与 multipart 基线，再附加[追踪编排](../deploy/compose.tracing.yaml)构建独立 Compose 项目，对比两端契约并核对入口和分块缓存策略、网关与应用日志的关联、413 拒绝记录、部署页面及容器退出码 0。部署页面的浏览器用例会在追踪已启用的服务上按请求 ID 打开追踪查看页。结束时清理本次副本、容器、网络与项目镜像。演练使用内置 `local` 模型，不复制本机密钥。日常 CI 只运行上面的定向检查。
 
 部署阶段失败时，先看失败步骤和原始异常。清理前会查询容器状态和退出码，并从最近 80 行日志中倒序提取 `service.start_failed` 或 `run.finished` 对应的首个已知[内部错误码](../documents/日志与可观测性规范.md)。只输出错误码，不回显日志原文。诊断命令失败时保留原始失败，清理失败时另行提示项目名。需要保留现场时，按[手动部署步骤](../documents/Agent开发操作手册.md#容器部署)复现。
 
@@ -187,7 +187,7 @@ uv run --project backend --locked python -X utf8 -m tests check tests.scaffold.t
 
 `smoke` 和 `platform` 校验首尾运行 ID。AG-UI 还须回传本次线程 ID，消息按 `messageId` 开始、传递分片并结束。清单声明 `step-id` 时，每个 Workflow 步骤都必须有标识。所有步骤结束后只能发送一条最终结果。收到 `RUN_ERROR`、跨运行事件、重复或缺失边界时验收失败。
 
-`platform --check-page` 串行执行组件联调和浏览器用例。浏览器打开目标端口的 `/home/index.html`，检查 320 和 390 像素宽度下的页面溢出，并对每条样例用两种协议核对请求路径、预览、JSON 和流式完成事件。每次运行还会核对请求头、响应头和诊断查询命令中的关联 ID。该检查不访问追踪库。目标设备上的布局和键盘体验仍需人工确认。
+`platform --check-page` 串行执行组件联调和浏览器用例。浏览器打开目标端口的 `/home/index.html`，检查 320 和 390 像素宽度下的页面溢出，并对每条样例用两种协议核对请求路径、预览、JSON 和流式完成事件。每次运行还会核对请求头、响应头和诊断查询命令中的关联 ID。注册入口后，浏览器用例从「运行诊断」打开[追踪查看页](../documents/日志与可观测性规范.md#追踪查看页)：服务启用追踪时核对页面按请求 ID 找到刚才的运行，并检查该页在 320 像素宽度下没有横向溢出；未启用时核对页面给出说明。该检查不读取元数据追踪库。目标设备上的布局和键盘体验仍需人工确认。
 
 已注册入口的浏览器用例按入口 ID、协议和样例序号报告“提交至预览核验”耗时。计时包含 Playwright 点击、等待和可见内容检查，不含后续切换标签、诊断检查或下载后使用。复用同一请求，空项目没有运行读数。
 

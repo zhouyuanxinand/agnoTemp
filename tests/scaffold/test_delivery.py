@@ -152,6 +152,14 @@ def report_deployment_failure(compose, stage):
     print(" · ".join(details), file=sys.stderr, flush=True)
 
 
+COMPOSE_ACTIONS = ("config", "up", "ps", "logs", "down")
+
+
+def compose_action(command: list[str]) -> str:
+    """项目名和编排文件等选项之后才是子命令，按名称查找，不依赖固定位置。"""
+    return next(arg for arg in command if arg in COMPOSE_ACTIONS)
+
+
 class DeploymentFailureTest(unittest.TestCase):
     def test_latest_run_failure_uses_internal_log_code(self):
         for code in ("OUTPUT_VALIDATION_FAILED", "WORKFLOW_STEP_FAILED", "STREAM_INCOMPLETE"):
@@ -173,7 +181,7 @@ class DeploymentFailureTest(unittest.TestCase):
         calls = []
 
         def run(command, **options):
-            action = command[4]
+            action = compose_action(command)
             calls.append(action)
             if action == "up":
                 raise failure
@@ -208,7 +216,7 @@ class DeploymentFailureTest(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired) as caught:
                 DeliveryTest().check_deployment(ROOT)
         self.assertIs(caught.exception, failure)
-        actions = [call.args[0][4] for call in run.call_args_list]
+        actions = [compose_action(call.args[0]) for call in run.call_args_list]
         self.assertEqual(actions, ["config", "up", "ps", "logs", "down"])
         self.assertIn("清理", errors.getvalue())
         self.assertNotIn("private", errors.getvalue())
@@ -339,8 +347,13 @@ class DeliveryTest(HandbookFiles):
         project = "agno-rehearsal-" + uuid4().hex[:12]
 
         def compose(*args, timeout=120, capture=False):
+            # 容器附加追踪编排，把追踪库保留到本机，验收时才能用查询命令核对。
             return subprocess.run(
-                ["docker", "compose", "-p", project, *args],
+                [
+                    "docker", "compose", "-p", project,
+                    "-f", "compose.yaml", "-f", "deploy/compose.tracing.yaml",
+                    *args,
+                ],
                 cwd=root,
                 env=env,
                 timeout=timeout,

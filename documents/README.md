@@ -13,5 +13,6 @@
 | 理解后端装配和页面接入 | [后端](../backend/README.md) · [前端](../frontend/README.md) |
 | 检查测试边界、服务和部署页面 | [平台测试](../tests/README.md) |
 | 按关联 ID 排查执行失败、超时和模型用量 | [日志与可观测性](日志与可观测性规范.md) |
+| 查看一次运行的提示词、模型输出和工具入参 | [内容级追踪](日志与可观测性规范.md#内容级追踪) · [追踪查看页](日志与可观测性规范.md#追踪查看页) |
 | 构建和核验离线镜像 | [Docker 打包准则](Docker打包准则.md) |
 | 查看团队协作约定 | [根目录](../AGENTS.md) · [Agno](../backend/AGENTS.md) · [Ant Design](../frontend/AGENTS.md) |

@@ -105,6 +105,12 @@ class SourceTest(unittest.TestCase):
             for suffix in (".py", "-wal.py", ".json", "-backup"):
                 with self.subTest(path=path + suffix):
                     self.assertIsNotNone(policy.violation(path + suffix, ""))
+            # test 环境的内容级追踪库同样属于运行数据，其他位置的同名文件仍按用例处理。
+            content = prefix + "backend/logs/traces/test-content.db"
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                with self.subTest(path=content + suffix):
+                    self.assertFalse(policy.candidate(content + suffix))
+            self.assertIsNotNone(policy.violation(prefix + "backend/app/test-content.db", ""))
             self.assertIsNotNone(policy.violation(prefix + "backend/app/test.db", ""))
             self.assertIsNotNone(policy.violation(prefix + "backend/logs/traces/TEST.DB", ""))
             self.assertIsNotNone(policy.violation(prefix + "backend/logs/Traces/test.db-wal", ""))

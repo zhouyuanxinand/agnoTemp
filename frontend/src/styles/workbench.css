@@ -189,6 +189,8 @@ kbd { border: 1px solid var(--line); padding: 2px 5px; border-radius: 5px; backg
 .run-details dd { font-weight: 600; font-variant-numeric: tabular-nums; }
 .run-details p { margin-top: 10px; }
 .run-details > .ant-btn { margin-top: 10px; }
+.run-details-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.run-details-actions .ant-btn { margin-top: 10px; }
 .run-details code { color: var(--ink); }
 .run-details .trace-command {
   display: block;
@@ -202,9 +204,70 @@ kbd { border: 1px solid var(--line); padding: 2px 5px; border-radius: 5px; backg
 .succeeded { color: var(--teal); }
 .request-code { margin-bottom: 18px; overflow-wrap: anywhere; white-space: pre-wrap; }
 
+/* 追踪查看：列表、筛选、调用树和环节详情。状态色由 Ant Design 主题提供。 */
+.trace-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin-bottom: 18px; font-size: 13px; }
+.trace-toolbar label { color: var(--muted); }
+.trace-search { flex: 1 1 220px; max-width: 360px; margin-left: auto; }
+.trace-grid { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 22px; align-items: start; }
+.trace-list, .trace-detail { min-height: 420px; padding: 20px 22px; gap: 14px; }
+.trace-list { overflow: auto; }
+.trace-list h2, .trace-title h2 { overflow-wrap: anywhere; font-size: 16px; font-weight: 600; }
+.trace-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.trace-table th { padding: 6px 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-weight: 500; text-align: left; white-space: nowrap; }
+.trace-table td { padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.trace-table tbody tr { cursor: pointer; }
+.trace-table tbody tr:hover, .trace-table tbody tr[aria-selected="true"] { background: #eef6f4; }
+.trace-table button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--teal);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.trace-errors { color: #b42318; }
+.trace-loading { display: flex; align-items: center; gap: 8px; padding: 18px 0; color: var(--muted); font-size: 13px; }
+.trace-empty { margin: 18px 0; font-size: 13px; }
+.trace-placeholder { margin: auto; font-size: 13px; }
+.trace-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; font-size: 12px; }
+.trace-head { display: grid; gap: 12px; }
+.trace-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.trace-title span { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.trace-usage { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 10px 14px; }
+.trace-usage dt { color: var(--muted); font-size: 12px; }
+.trace-usage dd { font-weight: 600; font-variant-numeric: tabular-nums; }
+.trace-ids { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--muted); font-size: 12px; }
+.trace-ids .trace { font-family: var(--mono); }
+.trace-outcome { margin: 0; color: #b42318; font-size: 13px; }
+.trace-outcome code { font-family: var(--mono); }
+.trace-io { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
+.trace-io summary { color: var(--teal); cursor: pointer; }
+.trace-io h3, .trace-node h4 { margin: 10px 0 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.trace-io pre, .trace-node pre { padding: 12px; border-radius: 8px; background: #f4f7f8; color: #334e54; }
+.trace-count { margin: 0; color: var(--muted); font-size: 13px; }
+.trace-body { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 16px; min-height: 260px; }
+.trace-structure { min-width: 0; overflow: auto; }
+.trace-node-title { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+.trace-node-title small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.trace-node-name { overflow-wrap: anywhere; }
+.trace-tree { margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.trace-tree li {
+  padding: 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.trace-tree li:hover, .trace-tree li[aria-selected="true"], .trace-tree li:focus-visible { background: #eef6f4; }
+.trace-node { min-width: 0; padding: 14px; border-radius: 10px; background: #f8fafb; font-size: 13px; overflow-wrap: anywhere; }
+.trace-node h3 { margin: 0; overflow-wrap: anywhere; font-size: 14px; }
+
 @media (max-width: 960px) {
   .frame { width: calc(100% - 48px); }
   .panels { gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trace-grid, .trace-body { grid-template-columns: minmax(0, 1fr); }
+  .trace-search { max-width: none; }
   .input-panel, .output-body, .run-meta, .output-panel > .ant-tabs .ant-tabs-nav { padding-inline: 18px; }
   .intro p { max-width: 30em; }
   .shortcut { display: none; }
@@ -232,6 +295,12 @@ kbd { border: 1px solid var(--line); padding: 2px 5px; border-radius: 5px; backg
   .editor textarea.ant-input { font-size: 16px; }
   .submit-row { min-height: 72px; }
   .output-body { min-height: 260px; }
+}
+@media (max-width: 560px) {
+  /* 带视图切换的顶栏在较窄的屏幕上分成多行排列。 */
+  .nav-views { flex-wrap: wrap; row-gap: 8px; padding-block: 10px; }
+  .nav-views .connection { flex-wrap: wrap; row-gap: 8px; }
+  .trace-range.ant-segmented .ant-segmented-group { flex-wrap: wrap; gap: 4px; }
 }
 @media (max-width: 500px) {
   .setup-guide code { display: block; }

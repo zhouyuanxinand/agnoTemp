@@ -20,12 +20,16 @@ PROFILE_FILES = {
     "backend/app/config/test.env.example",
     "backend/app/config/test.openai.local.yml",
 }
-# SQLite 库及伴随文件只匹配以下运行路径，保留大小写。
+# SQLite 库及伴随文件只匹配以下运行路径，保留大小写。test 环境的内容级追踪库名称同样含 test。
 TRACE_FILES = {
     "backend/logs/traces/test.db",
     "backend/logs/traces/test.db-wal",
     "backend/logs/traces/test.db-shm",
     "backend/logs/traces/test.db-journal",
+    "backend/logs/traces/test-content.db",
+    "backend/logs/traces/test-content.db-wal",
+    "backend/logs/traces/test-content.db-shm",
+    "backend/logs/traces/test-content.db-journal",
 }
 SKIP = {
     ".git",

@@ -40,7 +40,9 @@ For a local container using the offline model without authentication, run `uv ru
 
 When [migrating a service](documents/Agent开发操作手册.md#接入已有平台), run `uv run python -m tests migration --help` to compare stable resources and upload contracts. Configure `AGENT_DEV_PORT`, `AGENT_PREVIEW_PORT` and optional `API_PROXY_ROUTES` in `frontend/.env`. Mirror extra routes in Nginx. In a [shared Git repository](tests/README.md#多项目仓库), keep the existing hook and run the staged check from the service directory.
 
-For slower local runs, append `--run-timeout 45` to `smoke`, `platform` or `eval`. This adjusts test waits only. [Offline evaluation](tests/README.md#离线评测) submits each case once, serially by default. For independent cases, add `--concurrency 2` and compare passing cases per second alongside latency. If the batch stops, check the reported results and look up each unresolved request by `correlation_id` before retrying. With local tracing enabled, run `uv run --locked python -m app.core.trace_report --by-stage` in `backend/` to inspect model, tool and workflow step timings.
+For slower local runs, append `--run-timeout 45` to `smoke`, `platform` or `eval`. This adjusts test waits only. [Offline evaluation](tests/README.md#离线评测) submits each case once, serially by default. For independent cases, add `--concurrency 2` and compare passing cases per second alongside latency. If the batch stops, check the reported results and look up each unresolved request by `correlation_id` before retrying. Tracing is on by default. Run `uv run --locked python -m app.core.trace_report --by-stage` in `backend/` to inspect model, tool and workflow step timings.
+
+Tracing covers both run metadata and [content-level tracing](documents/日志与可观测性规范.md#内容级追踪), which stores prompts, model outputs and tool arguments and results. Traces go to `backend/logs/traces/<profile>-content.db`, or to PostgreSQL when `AGENT_TRACE_DB_URL` is set. Read them in the workbench's trace view, through `GET /traces`, or with the Agno hosted dashboard. Because the store holds input and output text, restrict access to it and set a retention period. To stop saving traces, set `AGENT_TRACE_ENABLED=false` in `backend/app/config/<profile>.env` and restart. Service logs are written to the terminal that started the backend as one JSON object per line; see [troubleshooting by request](documents/日志与可观测性规范.md#按请求排查).
 
 Public workflows reject steps requiring confirmation, user input or a non-default `on_error` policy at startup. See the [workflow constraints](backend/README.md#输出校验与失败处理).
 
@@ -49,7 +51,7 @@ Public workflows reject steps requiring confirmation, user input or a non-defaul
 | Get started and run both projects | [Setup](README.md#获取源码) · [Backend](backend/README.md) · [Frontend](frontend/README.md) |
 | Add the first Agent | [Development, debugging and deployment](documents/Agent开发操作手册.md) |
 | Check final outcomes and compare versions | [Delivery checks](tests/README.md#最终交付验收) · [End-to-end benchmarks](tests/README.md#端到端-benchmark) |
-| Match a workbench request ID to server logs and optional local Agno traces | [Run diagnostics, timing and trace queries](documents/日志与可观测性规范.md#调试台运行诊断) |
+| Find where service logs and traces are, match a workbench request ID to them, or open a run's prompts, model outputs and tool calls | [Troubleshooting by request](documents/日志与可观测性规范.md#按请求排查) · [Run diagnostics, timing and trace queries](documents/日志与可观测性规范.md#调试台运行诊断) · [Content-level tracing](documents/日志与可观测性规范.md#内容级追踪) |
 | Run targeted tests and enable hooks | [Test guide](tests/README.md) · [Team conventions](AGENTS.md) |
 | Export `dist/agno-starter.tar` | [Docker packaging](documents/Docker打包准则.md) |
 

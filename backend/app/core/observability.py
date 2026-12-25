@@ -28,7 +28,7 @@ _LOG_FIELDS = frozenset(
     "outcome duration_ms input_tokens output_tokens budget_ms error_code error_type source "
     "component_id model_id model_calls metered_calls cache_read_tokens reasoning_tokens "
     "ttft_ms tool_name tool_calls tool_errors "
-    "step_id step_name workflow_steps step_errors trace_enabled trace_sample_rate".split()
+    "step_id step_name workflow_steps step_errors trace_enabled trace_sample_rate trace_backend".split()
 )
 RUN_ID = re.compile(r"[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
 with (APP_DIR.parent / "pyproject.toml").open("rb") as manifest:
@@ -118,9 +118,15 @@ def configure_agno_logging(*, stream: TextIO | None = None, level: str = "INFO")
     sdk_logger.setLevel(max(logging.INFO, sdk_logger.getEffectiveLevel()))
 
 
+# 内容级追踪启用时保留 Agno 自动插桩，由追踪模块在服务启停时切换。
+content_tracing_enabled = False
+
+
 def guard_stream_tracing() -> None:
-    # 1.2.9 在抑制追踪时错误 await Agno 异步生成器。只有实际流式运行受影响，
-    # 仅停用已开启的进程级 Agno 自动插桩，保留宿主的 OTel Provider。
+    # 1.2.9 在抑制追踪时错误 await Agno 异步生成器。内容级追踪关闭时，
+    # 停用宿主或上次运行留下的进程级 Agno 自动插桩，避免内容被另外导出。
+    if content_tracing_enabled:
+        return
     instrumentor = AgnoInstrumentor()
     if instrumentor.is_instrumented_by_opentelemetry:
         instrumentor.uninstrument()
