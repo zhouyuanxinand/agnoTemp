@@ -162,6 +162,162 @@ class QualityTest(unittest.TestCase):
         self.assertEqual(business(replace(e, terminal=(e.run, "error"))), FAIL)
         self.assertEqual(business(replace(e, result=None)), UNKNOWN)
 
+    def test_retry_receipts_are_scoped_to_one_attempt(self):
+        with patch.object(sys, "path", [str(ROOT / "backend"), *sys.path]):
+            from .effectiveness import assess, attributed, collect
+
+            delayed = []
+            retry = asyncio.run(collect(delayed=delayed))
+        (late,) = delayed
+        fresh = retry.receipt
+        self.assertTrue(late.success)
+        self.assertNotEqual(late.attempt.attempt_id, retry.action.attempt_id)
+        self.assertEqual(replace(late.attempt, attempt_id=retry.action.attempt_id), retry.action)
+        self.assertNotEqual(late.receipt_id, fresh.receipt_id)
+        self.assertEqual(attributed(retry, [late]), UNKNOWN)
+        self.assertEqual(assess(replace(retry, receipt=late)), (FAIL, "wrong-receipt"))
+        for pool in ([fresh, late], [late, fresh]):
+            self.assertEqual(attributed(retry, pool), PASS)
+        failed = replace(fresh, success=False)
+        self.assertEqual(attributed(retry, [late, failed]), FAIL)
+        self.assertEqual(attributed(retry, [fresh, failed]), FAIL)
+        other = replace(fresh, attempt=replace(retry.action, invocation="other"))
+        self.assertEqual(attributed(retry, [other]), UNKNOWN)
+        self.assertEqual(attributed(retry, [other, fresh]), PASS)
+        changed = replace(fresh, attempt=replace(retry.action, target="elsewhere"))
+        self.assertEqual(attributed(retry, [changed]), FAIL)
+
+    def test_missing_receipt_keys_never_match(self):
+        with patch.object(sys, "path", [str(ROOT / "backend"), *sys.path]):
+            from .effectiveness import assess, attributed, collect
+
+            e = asyncio.run(collect())
+        self.assertEqual(attributed(replace(e, action=None), [e.receipt]), UNKNOWN)
+        self.assertEqual(attributed(e, [None, replace(e.receipt, attempt=None)]), UNKNOWN)
+        for value in (None, "", "  ", True, 1):
+            with self.subTest(receipt_id=value):
+                self.assertEqual(attributed(e, [replace(e.receipt, receipt_id=value)]), UNKNOWN)
+            for key in ("run", "invocation", "call", "attempt_id", "target", "tool"):
+                with self.subTest(key=key, value=value):
+                    action = replace(e.action, **{key: value})
+                    receipt = replace(e.receipt, attempt=action)
+                    self.assertEqual(assess(replace(e, receipt=receipt))[0], UNKNOWN)
+                    self.assertEqual(assess(replace(e, action=action, receipt=receipt))[0], UNKNOWN)
+                    self.assertEqual(attributed(replace(e, action=action), [receipt]), UNKNOWN)
+
+    def test_conflicts_precede_missing_data_and_require_a_plan(self):
+        with patch.object(sys, "path", [str(ROOT / "backend"), *sys.path]):
+            from . import effectiveness as effect
+
+            e = asyncio.run(effect.collect())
+            refused = asyncio.run(effect.collect(denied=True))
+            summarize = effect.summarize_rows
+
+            async def wrong_page(*args, **kwargs):
+                summary = parse(await summarize(*args, **kwargs))
+                return encode({**summary, "pages": 1})
+
+            with patch.object(effect, "summarize_rows", wrong_page):
+                drift = asyncio.run(effect.collect())
+        self.assertEqual(drift.action, drift.receipt.attempt)
+        self.assertTrue(drift.receipt.success)
+        self.assertEqual(effect.assess(drift), (FAIL, "wrong-action"))
+        self.assertEqual(effect.assess(replace(e, requested=None))[0], UNKNOWN)
+        self.assertEqual(effect.business(replace(e, result=False, terminal=None)), FAIL)
+        self.assertEqual(effect.business(replace(e, result=None, terminal=(e.run, "error"))), FAIL)
+        for key in ("artifact", "body", "installed", "version"):
+            changed = replace(e.loaded, identity=replace(e.loaded.identity, **{key: "different"}))
+            self.assertEqual(
+                effect.assess(replace(e, loaded=changed, terminal=None, receipt=None))[0], FAIL
+            )
+        for key in ("terminal", "stages", "loaded", "candidate"):
+            self.assertEqual(effect.assess(replace(refused, **{key: None}))[0], FAIL)
+        for key, value in (("page", 1), ("target", "other"), ("tool", "other")):
+            action = replace(e.action, **{key: value})
+            self.assertEqual(
+                effect.assess(
+                    replace(e, action=action, receipt=replace(e.receipt, attempt=action))
+                )[0],
+                FAIL,
+            )
+
+    def test_trace_contract_and_first_mismatch(self):
+        data = {"target": "synthetic-export", "responses": ["pending", "ready"]}
+        before = (data, *replay.replay(data, replay.legacy))
+        trace, actual = replay.replay(data, replay.fixed)
+
+        def check(events, summary=actual):
+            return replay.compare(before, (data, events, summary), "premature", "sent")
+
+        self.assertEqual(check(trace), (PASS, "第 2 步决策"))
+        noisy = [dict(event, event_id=str(i), observed_at=i + 7) for i, event in enumerate(trace)]
+        self.assertEqual(check(noisy)[0], PASS)
+        self.assertIsNone(replay.first_difference(trace, noisy))
+        for events, index in (
+            (trace[:-1], 4),
+            (trace[::-1], 1),
+            (trace + [trace[-1]], 5),
+            ([*trace[:2], dict(trace[2], response="pending"), trace[3]], 3),
+            ([dict(trace[0], target="other"), *trace[1:]], 1),
+            ([*trace[:3], dict(trace[3], attempt=2)], 4),
+            ([*trace[:3], dict(trace[3], accepted=False)], 4),
+            ([*trace[:3], dict(trace[3], at=9)], 4),
+        ):
+            self.assertEqual(check(events), (FAIL, f"第 {index} 步轨迹"))
+        self.assertEqual(check([trace[0], None, *trace[2:]])[0], UNKNOWN)
+        for change in (
+            dict(accepted=0),
+            dict(attempts=[]),
+            dict(polls=[0]),
+            dict(result="timeout"),
+        ):
+            self.assertEqual(check(trace, dict(actual, **change))[0], FAIL)
+        old = (data, before[1] + [trace[-1]], before[2])
+        self.assertEqual(replay.compare(old, (data, trace, actual), "premature", "sent")[0], FAIL)
+        missing = dict(data, responses=["pending"])
+        self.assertEqual(
+            replay.compare(
+                (missing, *replay.replay(missing, replay.legacy)),
+                (missing, *replay.replay(missing, replay.fixed)),
+                "premature",
+                "sent",
+            )[0],
+            UNKNOWN,
+        )
+
+    def test_cli_rejects_extra_events_and_missing_recordings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_template(tmp)
+            path = root / "tests/quality/replay.py"
+            code = path.read_text()
+            path.write_text(
+                code.replace(
+                    "    return trace, observed",
+                    "    return trace + [dict(action='synthetic-extra')], observed",
+                )
+            )
+
+            def run(verdict):
+                result = command(
+                    root,
+                    "selfcheck",
+                    "--group",
+                    "badcase-replay",
+                    prefix=["-m", "tests"],
+                    fail="actual=" + verdict,
+                )
+                self.assertIn("exit=1", result)
+                self.assertNotIn("synthetic-extra", result)
+                return result
+
+            self.assertIn("第 3 步轨迹", run(FAIL))
+            path.write_text(code)
+            cases = path.with_name("replay_cases.jsonl")
+            rows = [parse(line) for line in cases.read_bytes().splitlines()]
+            rows[0]["input"]["responses"] = ["pending"]
+            cases.write_bytes(b"\n".join(encode(row) for row in rows))
+            self.assertIn("缺录制响应", run(UNKNOWN))
+
     def test_broken_strategies(self):
         for name, broken in (
             ("fixed", replay.legacy),

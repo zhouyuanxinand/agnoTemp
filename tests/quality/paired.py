@@ -13,7 +13,7 @@ from pathlib import Path
 from scripts.check_boundaries import ROOT
 from skillhub.contract import digest, encode, parse, require
 from skillhub.source import REPO, commit, git
-from tests.scaffold.skillhub_baseline import ALL
+from tests.scaffold.skillhub_baseline import ALL, destination
 from tests.scaffold.test_delivery import local_env
 from tests.scaffold.test_skillhub import command, select
 from tests.scaffold.test_template import copy_template
@@ -126,7 +126,71 @@ def check_baseline(parent, ref):
         print("baseline refused before lock", name)
 
 
-def check_single(parent, ref, name):
+def source_expectations(repo, ref, ids):
+    """锁定前从指定 Git 树读取清单和原始内容，不以待测锁、安装目录或索引为答案。"""
+    commit(repo, ref)
+    expected = {}
+    for sid in ids:
+        tree = f"{ref}:skills/{sid}"
+        names = git(repo, "ls-tree", "-rz", "--name-only", tree).decode().split("\0")[:-1]
+        files = {path: git(repo, "show", f"{tree}/{path}").decode() for path in names}
+        manifest = parse(files["manifest.yaml"])
+        require(manifest["skill_id"] == sid and manifest["version"], "source identity")
+        projection = {
+            k: v for k, v in files.items() if k not in ("manifest.yaml", manifest["evals"])
+        }
+        expected[sid] = (manifest["version"], digest(encode(files)), projection)
+    return expected
+
+
+def verify_installed(root, ref, expected):
+    locked = parse((root / "skills.lock").read_bytes())
+    snapshot = parse((root / "skills.snapshot").read_bytes())
+    rows = locked["packages"]
+    require(
+        locked["commit"] == ref and [row["skill_id"] for row in rows] == sorted(expected),
+        "lock selection",
+    )
+    require(
+        snapshot["lock_sha256"] == digest(encode(locked))
+        and set(snapshot["managed"]) == set(expected),
+        "snapshot",
+    )
+    for row in rows:
+        sid = row["skill_id"]
+        version, artifact, projected = expected[sid]
+        require(
+            row["version"] == version and row["artifact_sha256"] == artifact,
+            f"{sid}: package identity",
+        )
+        folder = destination(root, sid)
+        actual = {
+            p.relative_to(folder).as_posix(): p.read_bytes().decode()
+            for p in folder.rglob("*")
+            if p.is_file()
+        }
+        require(
+            actual == projected
+            and row["installed_sha256"] == snapshot["managed"][sid] == digest(encode(actual)),
+            f"{sid}: projection",
+        )
+        name = sid.split("/")[1]
+        if name in OPTIONAL:
+            body = actual["SKILL.md"]
+            require(
+                f"name: {name}\n" in body and f"python -m tests selfcheck --group {name}" in body,
+                "discovery",
+            )
+            print(
+                sid,
+                version,
+                "artifact=" + artifact,
+                "installed=" + row["installed_sha256"],
+                "file=" + digest(body.encode()),
+            )
+
+
+def check_single(parent, ref, name, expected):
     single = copy_template(str(parent / name))
     sid = "development/" + name
     for group, module in OPTIONAL.items():
@@ -136,28 +200,66 @@ def check_single(parent, ref, name):
     command(single, "lock", "--ref", ref)
     command(single, "sync", "--frozen")
     command(single, "check")
-    (row,) = parse((single / "skills.lock").read_bytes())["packages"]
-    require(row["skill_id"] == sid and row["version"] == "1.0.1", "wrong single")
+    verify_installed(single, ref, {sid: expected[sid]})
     output = command(single, "selfcheck", "--group", name, prefix=["-m", "tests"])
     require("FAIL=0 UNKNOWN=0 exit=0" in output, "missing single result")
-    print("single", name, row["version"], output.splitlines()[-1], flush=True)
+    print("single", name, expected[sid][0], output.splitlines()[-1], flush=True)
 
 
-def verify(ref):
-    commit(REPO, ref)
+def check_drift(parent, host, ref, expected):
+    """在另一临时副本重算本机快照。即使锁和快照自洽，也须与指定来源相符。"""
+    from skillhub.install import receipt
+
+    root = copy_template(str(parent / "drift"), source_root=host)
+    original = (host / "skills.lock").read_bytes()
+    sid = "development/skill-effectiveness"
+    for field, reason in (
+        ("missing", "lock selection"),
+        ("version", "package identity"),
+        ("artifact_sha256", "package identity"),
+        ("content", "projection"),
+    ):
+        locked = parse(original)
+        row = next(r for r in locked["packages"] if r["skill_id"] == sid)
+        if field == "missing":
+            locked["packages"].remove(row)
+        elif field == "content":
+            path = destination(root, sid) / "SKILL.md"
+            changed = path.read_text() + "\nsynthetic drift\n"
+            path.write_text(changed)
+            row["installed_sha256"] = digest(encode({"SKILL.md": changed}))
+        else:
+            row[field] = "0.0.0" if field == "version" else "0" * 64
+        (root / "skills.lock").write_bytes(encode(locked))
+        (root / "skills.snapshot").write_bytes(encode(receipt(locked)))
+        try:
+            verify_installed(root, ref, expected)
+        except ValueError as error:
+            require(reason in str(error), "wrong refusal")
+            print("rejected", field)
+        else:
+            raise AssertionError("undetected drift")
+
+
+def verify(ref, source=REPO):
+    source = source.resolve()
+    commit(source, ref)
     with tempfile.TemporaryDirectory() as tmp:
         parent = Path(tmp).resolve()
         repo = parent / "agnoTempSkills"
         subprocess.run(
-            ["git", "clone", "--quiet", "--no-local", "--no-checkout", str(REPO), str(repo)],
+            ["git", "clone", "--quiet", "--no-local", "--no-checkout", str(source), str(repo)],
             cwd=parent,
             env={**local_env(), "GIT_ALLOW_PROTOCOL": "file"},
             check=True,
             timeout=60,
         )
+        ids = ALL + ["development/" + group for group in OPTIONAL]
+        expected = source_expectations(repo, ref, ids)
+        print("source", ref)
         check_baseline(parent, ref)
         for name in OPTIONAL:
-            check_single(parent, ref, name)
+            check_single(parent, ref, name, expected)
         host = copy_template(str(parent / "host"))
         before = (host / "skills.lock").read_bytes()
         require(
@@ -167,27 +269,12 @@ def verify(ref):
         command(host, "check")
         require((host / "skills.lock").read_bytes() == before, "M0 lock drift")
         print("M0 frozen", parse(before)["commit"])
-        select(host, ALL + ["development/" + group for group in OPTIONAL])
+        select(host, ids)
         command(host, "lock", "--ref", ref)
         command(host, "sync", "--frozen")
         command(host, "check")
-        locked = parse((host / "skills.lock").read_bytes())
-        require(locked["commit"] == ref and len(locked["packages"]) == 6, "lock drift")
+        verify_installed(host, ref, expected)
         for name in OPTIONAL:
-            doc = host / ".agents/skills" / name / "SKILL.md"
-            installed = doc.read_text()
-            row = next(r for r in locked["packages"] if r["skill_id"] == "development/" + name)
-            require(
-                row["installed_sha256"] == digest(encode({"SKILL.md": installed})),
-                "installed digest",
-            )
-            require(
-                f"name: {name}\n" in installed
-                and f"python -m tests selfcheck --group {name}" in installed,
-                "discovery",
-            )
-            require(row["version"] == "1.0.1", "unexpected quality package")
-            print(name, row["version"], row["artifact_sha256"])
             output = command(host, "selfcheck", "--group", name, prefix=["-m", "tests"])
             print(output)
             require("FAIL=0 UNKNOWN=0 exit=0" in output, "missing group result")
@@ -198,10 +285,15 @@ def verify(ref):
             else:
                 observations = release_cases(output)
             compare_cases(repo, ref, name, observations)
+        check_drift(parent, host, ref, expected)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ref", required=True)
+    parser.add_argument(
+        "--source", type=Path, default=REPO, help="本机完整技能 Git 仓，仅用于临时配对副本"
+    )
     sys.path.insert(0, str(ROOT / "backend"))
-    verify(parser.parse_args().ref)
+    args = parser.parse_args()
+    verify(args.ref, args.source)

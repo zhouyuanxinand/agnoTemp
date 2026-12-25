@@ -55,17 +55,26 @@ python -m tests selfcheck --group release-verification
 每行的 `actual` 是样本判定。证据完整且满足目标为 PASS，明确违约为 FAIL，缺必需证据为 UNKNOWN。对照 `expected` 后才得到断言结果，例如 `expected=UNKNOWN actual=UNKNOWN` 表示正确识别缺证。汇总按断言计数。空跑、关键步骤缺失、全未知、样本判错、缺依赖或平台不支持均不能验收。退出 0 只说明这组探针符合预期，1 表示失败或未能验证，2 表示参数错误。按首个问题的 `case`、`step`、期望、实测和 `next` 排查。输出限合成标签和摘要，不打印句柄、私有输入或工具响应。
 
 - **生效证据**　[采集器](quality/effectiveness.py)在宿主 `observe_run` 中显式读取锁定的 `runtime/task-context`，比对清单、安装快照、包摘要、实际投影摘要和 Agno 返回的正文摘要。仅装开发包时，由测试驱动显式读取 `development/skill-effectiveness`，不把开发包注入 Agno。所选包缺文件时停止。适配器用运行、调用、尝试、工具、目标句柄、页码、回执 ID 和阶段顺序核对同次分页。业务结果另查 `run.finished` 与合成末页内容。完整观测确认未加载或未执行判 FAIL，仅有候选或缺动作日志判 UNKNOWN。找不到本次回执为 UNKNOWN，冒用异次回执为 FAIL。关闭技能也能读到同一结果。单对实测不推断自动选择和普遍提升。
+
+  每条证据只记录一次尝试。执行器在发起时分配 `attempt_id`，超时后即使沿用同一逻辑动作 `call`，重试也要换新编号。适配器保留原编号，不能按回执到达顺序补填。`attributed` 在回执池中按 `run + invocation + call + attempt_id` 精确筛选，再核对工具、目标、页码和回执 ID。仅有旧回执或必要标识缺失（含旧格式缺少尝试编号）判 UNKNOWN。新旧回执并存只核本次，明确将旧回执传给 `assess` 冒充本次、同次有冲突或明确执行失败均判 FAIL。超时演练仅对只读分页工具暂缓返回首张回执，不重发外部写入。
+
+  在发起调用前保留独立的 `PageRequest`，核对预定工具、目标和页码。动作和回执彼此相符也不能替代此项。先检查已知摘要冲突、参数偏离和明确拒绝，再判断其余证据是否齐全。
+
 - **失败回放**　[合成响应](quality/replay_cases.jsonl)复用评测用例格式，扩展时添加唯一 ID、合成目标、有序响应和独立预期。策略只收到本次响应。[驱动](quality/replay.py)每轮重置虚拟时钟和游标，旧策略在第 2 步、0 秒误将 pending 当成可通知，替身拒绝。仅更换策略后应等待，在 5 秒 ready 后尝试并获准一次。还核对立即就绪、预算耗尽、未知状态。只在内存计数，缺响应不调用真实工具。首个策略差异和目标是否达成分开检查。
+
+  `compare` 的每轮输入为固定条件、有序轨迹、终态或汇总。导出契约按目标、响应带和虚拟时间独立核对查询、决策、通知目标、尝试序号、接收结果与次数。首个违约按实际步骤定位。缺录制响应判 UNKNOWN，旧策略成功或出现其他失败则停止修复归因。仅忽略事件顶层的随机 `event_id` 和采集时刻 `observed_at`，保留虚拟时间 `at`、业务顺序和重复尝试。紧凑的单查询契约只接受固定的（目标，响应）和查询、决策两步。
+
 - **版本一致性**　[演练](quality/release.py)在临时 Git 仓生成两个合成版本，调用真实 lock、update、sync --frozen、check 和离线 rollback。预定 A 默认 2.0.0 → 2.0.1 → 2.0.0，B 始终 2.0.0。每个会话保留创建时的 Agno 消费者，用相同会话身份读取正文和 BriefHistory 检查点。基线先有存量会话，每阶段各建一个并复测全部旧会话，共 18 格。回退后升级期创建的 A 会话仍用 2.0.1。缺旧缓存时应拒绝并保持现场，恢复缓存后另验真正回退。版本冲突停止，未决动作只查合成账本，不自动重发。回退无法撤销已生效操作。此策略只适用于探针，未验证分布式缓存、持久队列或生产会话。
 
-**双仓复验**　保留本机完整宿主历史（含 `945a2e8`）、模板三包锁、同级完整技能 Git 仓及 tar，执行以下命令。第二条仅用于持有该候选对象的开发副本。
+**双仓复验**　保留本机完整宿主历史（含 `945a2e8`）、模板三包锁、完整技能 Git 仓及 tar。默认从同级 `agnoTempSkills` 只读取得指定提交。技能仓位于其他目录时可加 `--source <本机仓库路径>`。以下两条配对命令分别适用于持有对应候选对象的开发副本。
 
 ```sh
 python -m tests check tests.quality.test_quality
 python -m tests.quality.paired --ref ab57423f6e88e64f60f2566f718e3875d1f85caf
+python -m tests.quality.paired --ref 0b0c42796f224cdbb8f69af5fda54a3606df3311
 ```
 
-[配对脚本](quality/paired.py)在临时副本复核原锁、旧宿主逐包拒绝、三个 1.0.1 包逐个单装及六包组合。同名自检都要实际执行。24 条选用样例由人工转写为合成条件，宿主计算判定后再核对答案和步骤。重试次数是题设数据。9 条拒选只核对清单，实际自动选择仍须另开助手会话验证。脚本不执行来源仓代码。参考阿里云 Agent Handbook 的 [Q46](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q46-skill-evidence.md)、[Q41](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q41-replay.md) 和 [Q50](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q50-rollback-state.md)。
+[配对脚本](quality/paired.py)在临时副本复核原锁、旧宿主逐包拒绝、逐包单装及六包组合。写锁前先从指定提交的 Git 文件独立读取各自版本并计算完整包摘要，核对安装快照、投影和正文。新版中生效与回退指引为 1.0.2，回放指引仍为 1.0.1。缺包、错版、包摘要不符或正文漂移均应拒绝。同名自检都要实际执行。24 条选用样例由人工转写为合成条件，宿主计算判定后再核对答案和步骤。重试次数是题设数据。9 条拒选只核对清单，实际自动选择仍须另开助手会话验证。脚本不执行来源仓代码。参考阿里云 Agent Handbook 的 [Q46](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q46-skill-evidence.md)、[Q41](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q41-replay.md) 和 [Q50](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q50-rollback-state.md)。
 
 ## 离线评测
 

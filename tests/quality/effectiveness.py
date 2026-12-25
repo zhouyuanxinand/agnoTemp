@@ -28,6 +28,13 @@ REQUIRED = {
     ("rejected", "call"),
     ("missing", "receipt"),
     ("foreign", "receipt"),
+    ("retry", "late-only"),
+    ("retry", "misassigned"),
+    ("retry", "current"),
+    ("retry", "missing-id"),
+    ("conflict", "wrong-parameters"),
+    ("conflict", "digest"),
+    ("conflict", "refused"),
     ("wrong-result", "business"),
     ("disabled", "control"),
 }
@@ -48,6 +55,15 @@ class Attempt:
     tool: str
     target: str
     page: int
+    # call 标识逻辑动作。仅发起方分配尝试 ID，旧记录不得自动补值。
+    attempt_id: str | None = None
+
+    @property
+    def key(self):
+        return self.run, self.invocation, self.call, self.attempt_id
+
+    def retry(self):
+        return replace(self, attempt_id=uuid4().hex)
 
 
 @dataclass(frozen=True)
@@ -55,6 +71,13 @@ class Receipt:
     attempt: Attempt
     receipt_id: str
     success: bool
+
+
+@dataclass(frozen=True)
+class PageRequest:
+    tool: str
+    target: str
+    page: int
 
 
 @dataclass(frozen=True)
@@ -69,55 +92,123 @@ class Evidence:
     result: bool | None
     # 只有完整采集器能证实“未发生”。截断轨迹不可据此推断未执行。
     stages: tuple[str, ...] | None
+    requested: PageRequest | None = None
 
 
-def complete(record):
-    return record is not None and all(vars(record).values())
+def present(*values):
+    return all(isinstance(value, str) and value.strip() for value in values)
+
+
+def identified(attempt):
+    return (
+        isinstance(attempt, Attempt)
+        and present(*attempt.key, attempt.tool, attempt.target)
+        and attempt.page is not None
+    )
+
+
+def conflict(left, right):
+    """只比较双方确有记录的字段。空值交给完整性检查，不能遮蔽其他字段的矛盾。"""
+    if left is None or right is None:
+        return False
+    if isinstance(left, str) and not left.strip() or isinstance(right, str) and not right.strip():
+        return False
+    if isinstance(left, str) != isinstance(right, str):
+        return False
+    return type(left) is not type(right) or left != right
+
+
+def mismatch(expected, actual):
+    return any(
+        conflict(value, getattr(actual, field, None)) for field, value in vars(expected).items()
+    )
 
 
 def assess(e):
+    a, r, plan = e.action, e.receipt, e.requested
+    load = e.loaded
+    terminal = e.terminal if isinstance(e.terminal, tuple) and len(e.terminal) == 2 else None
+    # 先核对已知事实。终态、阶段或其他必要字段缺失不能使明确违约降级。
+    if terminal and conflict(e.run, terminal[0]):
+        return FAIL, "wrong-run"
+    if isinstance(load, Load) and (
+        conflict(e.run, load.run)
+        or conflict(e.invocation, load.invocation)
+        or (isinstance(e.candidate, Identity) and mismatch(e.candidate, load.identity))
+    ):
+        return FAIL, "wrong-load"
+    if isinstance(a, Attempt) and (
+        conflict(e.run, a.run)
+        or conflict(e.invocation, a.invocation)
+        or conflict("read_result_page", a.tool)
+        or (a.page is not None and (type(a.page) is not int or a.page < 1))
+        or (isinstance(plan, PageRequest) and mismatch(plan, a))
+    ):
+        return FAIL, "wrong-action"
+    if isinstance(r, Receipt):
+        if isinstance(r.attempt, Attempt) and (
+            conflict(e.run, r.attempt.run)
+            or conflict(e.invocation, r.attempt.invocation)
+            or (isinstance(a, Attempt) and mismatch(a, r.attempt))
+            or (isinstance(plan, PageRequest) and mismatch(plan, r.attempt))
+            or (r.attempt.page is not None and type(r.attempt.page) is not int)
+        ):
+            return FAIL, "wrong-receipt"
+        if r.success is False:
+            return FAIL, "tool-rejected"
+
+    required = ("candidate", "load", "action", "receipt", "finished")
+    stages = e.stages or ()
+    if stages != tuple(s for s in required if s in stages):
+        return FAIL, "wrong-order"
     if (
-        not complete(e.candidate)
-        or not e.run
-        or not e.invocation
-        or not e.terminal
-        or not all(e.terminal)
+        not isinstance(e.candidate, Identity)
+        or not terminal
+        or "finished" not in stages
+        or not present(*vars(e.candidate).values(), e.run, e.invocation, *terminal)
     ):
         return UNKNOWN, "incomplete"
-    if e.terminal[0] != e.run:
-        return FAIL, "wrong-run"
-    if not e.stages or e.stages[-1] != "finished":
-        return UNKNOWN, "incomplete"
-    if e.stages == ("candidate", "finished") and not (e.loaded or e.action or e.receipt):
+    if stages == ("candidate", "finished") and not (load or a or r):
         return FAIL, "not-loaded"
-    if not complete(e.loaded) or not complete(e.loaded.identity):
+    if (
+        not isinstance(load, Load)
+        or not isinstance(load.identity, Identity)
+        or not present(load.run, load.invocation, *vars(load.identity).values())
+    ):
         return UNKNOWN, "missing-load"
-    if e.loaded != Load(e.run, e.invocation, e.candidate):
-        return FAIL, "wrong-load"
-    if e.stages == ("candidate", "load", "finished") and not (e.action or e.receipt):
+    if stages == ("candidate", "load", "finished") and not (a or r):
         return FAIL, "no-action"
-    a, r = e.action, e.receipt
-    if not complete(a):
+    if not identified(a):
         return UNKNOWN, "missing-action"
-    if (a.run, a.invocation, a.tool) != (e.run, e.invocation, "read_result_page"):
-        return FAIL, "wrong-action"
-    if not r or not r.receipt_id or not complete(r.attempt) or r.success is None:
+    if (
+        not isinstance(plan, PageRequest)
+        or not present(plan.tool, plan.target)
+        or type(plan.page) is not int
+    ):
+        return UNKNOWN, "missing-plan"
+    if (
+        not isinstance(r, Receipt)
+        or not present(r.receipt_id)
+        or not identified(r.attempt)
+        or type(r.success) is not bool
+    ):
         return UNKNOWN, "missing-receipt"
-    required = ("candidate", "load", "action", "receipt", "finished")
-    if set(required) - set(e.stages):
+    if stages != required:
         return UNKNOWN, "missing-stage"
-    if e.stages != required:
-        return FAIL, "wrong-order"
-    if r.attempt != a or type(r.attempt.page) is not int or type(a.page) is not int:
-        return FAIL, "wrong-receipt"
-    if r.success is not True:
-        return FAIL, "tool-rejected"
     return PASS, "confirmed"
 
 
 def attributed(e, receipts):
     """先按运行和尝试筛选。仅找到异次回执时仍缺证，已归入本次的错配由 assess 拒绝。"""
-    matches = [r for r in receipts if r.attempt.run == e.run and r.attempt.call == e.action.call]
+    if not isinstance(e.action, Attempt) or not present(*e.action.key):
+        return assess(replace(e, receipt=None))[0]
+    matches = [
+        r
+        for r in receipts or ()
+        if isinstance(r, Receipt)
+        and isinstance(r.attempt, Attempt)
+        and r.attempt.key == e.action.key
+    ]
     if len(matches) > 1:
         return FAIL
     return assess(replace(e, receipt=matches[0] if matches else None))[0]
@@ -135,9 +226,13 @@ def fewer_retries(baseline, enabled):
 
 
 def business(e):
-    if not e.terminal or e.result is None:
+    if e.result is False:
+        return FAIL
+    if not e.terminal or len(e.terminal) != 2 or not present(e.run, *e.terminal):
         return UNKNOWN
-    return PASS if e.terminal == (e.run, "success") and e.result is True else FAIL
+    if e.terminal != (e.run, "success"):
+        return FAIL
+    return PASS if e.result is True else UNKNOWN
 
 
 async def page_adapter(agent, attempt):
@@ -154,7 +249,8 @@ async def page_adapter(agent, attempt):
     return Receipt(actual, uuid4().hex, response["available"]), response.get("rows")
 
 
-async def collect(*, enabled=True, read=True, act=True, denied=False):
+async def collect(*, enabled=True, read=True, act=True, denied=False, delayed=None):
+    """采集一次尝试。提供 delayed 时，模拟首次只读查询超时，暂存迟到回执供核对。"""
     actor = Agent(id="reader")
     invocation = uuid4().hex if enabled else ""
     events, stages = [], []
@@ -164,7 +260,7 @@ async def collect(*, enabled=True, read=True, act=True, denied=False):
             events.append((fields["run_id"], fields["outcome"]))
             stages.append("finished")
 
-    loaded = action = receipt = result = None
+    loaded = action = receipt = result = requested = None
     with patch.object(execution, "log_event", capture):
         async with execution.observe_run(actor, {}) as stats, AsyncExitStack() as stack:
             stack.enter_context(stats.capture())
@@ -187,12 +283,26 @@ async def collect(*, enabled=True, read=True, act=True, denied=False):
                         actor, rows, fields=["code"], key_facts={"count": len(rows)}
                     )
                 )
-                page = summary["pages"] + int(denied)
+                # 独立预期来自合成数据约定：前五行一页，第六行是核对目标。
+                requested = PageRequest("read_result_page", summary["handle"], 2)
+                page = summary["pages"]
                 action = Attempt(
-                    run, invocation, uuid4().hex, "read_result_page", summary["handle"], page
+                    run,
+                    invocation,
+                    uuid4().hex,
+                    "read_result_page",
+                    summary["handle"],
+                    page,
+                    attempt_id=uuid4().hex,
                 )
+                if delayed is not None:
+                    # 同一运行、同一动作和分页参数。按尝试拆分，旧响应不进入重试证据。
+                    late, _ = await page_adapter(actor, action)
+                    delayed.append(late)
+                    action = action.retry()
                 stages.append("action")
-                receipt, data = await page_adapter(actor, action)
+                reader = Agent(id="unbound") if denied else actor
+                receipt, data = await page_adapter(reader, action)
                 if receipt:
                     stages.append("receipt")
                 if data is not None:
@@ -207,6 +317,7 @@ async def collect(*, enabled=True, read=True, act=True, denied=False):
         events[0] if len(events) == 1 else None,
         result,
         tuple(stages),
+        requested,
     )
 
 
@@ -226,7 +337,24 @@ async def exercise(report):
     report.check(business(good))
     if status != PASS:
         return
+    wrong_page = replace(good.action, page=good.action.page + 1)
+    changed = replace(good.loaded, identity=replace(good.loaded.identity, body="different"))
     for case, step, sample, expected, why in (
+        (
+            "conflict",
+            "wrong-parameters",
+            replace(good, action=wrong_page, receipt=replace(good.receipt, attempt=wrong_page)),
+            FAIL,
+            "wrong-action",
+        ),
+        ("conflict", "digest", replace(good, loaded=changed, terminal=None), FAIL, "wrong-load"),
+        (
+            "conflict",
+            "refused",
+            replace(good, receipt=replace(good.receipt, success=False), stages=None),
+            FAIL,
+            "tool-rejected",
+        ),
         ("candidate", "not-loaded", await collect(read=False, act=False), FAIL, "not-loaded"),
         ("loaded", "no-action", await collect(act=False), FAIL, "no-action"),
         ("rejected", "call", await collect(denied=True), FAIL, "tool-rejected"),
@@ -246,6 +374,20 @@ async def exercise(report):
         report.check(
             status if reason == why else "wrong-reason", expected, detail=f"reason={reason}"
         )
+    report.at("retry", "late-only")
+    delayed = []
+    retry = await collect(delayed=delayed)
+    (late,) = delayed
+    require(late and late.success is True and retry.receipt, "retry setup")
+    report.check(attributed(retry, delayed), UNKNOWN)
+    report.at("retry", "misassigned")
+    report.check(assess(replace(retry, receipt=late))[0], FAIL)
+    report.at("retry", "current")
+    report.check(attributed(retry, [late, retry.receipt]))
+    report.at("retry", "missing-id")
+    unmarked = replace(retry.action, attempt_id=None)
+    incomplete = replace(retry, action=unmarked, receipt=replace(retry.receipt, attempt=unmarked))
+    report.check(assess(incomplete)[0], UNKNOWN)
     report.at("wrong-result", "business")
     wrong = replace(good, result=False)
     report.check(business(wrong) if assess(wrong)[0] == PASS else "wrong-call", FAIL)

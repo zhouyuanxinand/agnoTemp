@@ -200,7 +200,7 @@ python -m tests selfcheck --group badcase-replay
 python -m tests selfcheck --group release-verification
 ```
 
-若要给开发助手安装对应指引，先在隔离副本把所需的 `development/skill-effectiveness`、`development/badcase-replay` 或 `development/release-verification` 加到 `skills.yaml`，按上节用完整来源提交锁定、复核差异并冻结同步。可单选。开发包 1.0.1 需要 `offline-selfcheck` 和对应的 `selfcheck-<组名>`。宿主基线 `945a2e8` 缺这三组，旧开发包 1.0.0 只检查通用能力，会被该宿主接受。遇到缺项请恢复配套版本并执行 `python -m tests selfcheck --help` 确认组名，再运行目标组。同步和检查只说明安装兼容。
+若要给开发助手安装对应指引，先在隔离副本把所需的 `development/skill-effectiveness`、`development/badcase-replay` 或 `development/release-verification` 加到 `skills.yaml`，按上节用完整来源提交锁定、复核差异并冻结同步。可单选。三个开发包从 1.0.1 起需要 `offline-selfcheck` 和对应的 `selfcheck-<组名>`。宿主基线 `945a2e8` 缺这三组，旧开发包 1.0.0 只检查通用能力，会被该宿主接受。遇到缺项请恢复配套版本并执行 `python -m tests selfcheck --help` 确认组名，再运行目标组。同步和检查只说明安装兼容。
 
 ### 开发助手技能
 
