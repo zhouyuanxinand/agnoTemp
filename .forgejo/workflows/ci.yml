@@ -1,7 +1,7 @@
 # 自建仓库（Gitea/Forgejo Actions）的薄工作流。与 .github/workflows/boundaries.yml
 # 执行同一批仓库脚本，步骤命令一致。通过 uv 调用解释器（runner 无需预装 Python），
 # pnpm 一步优先使用 runner 已有的 pnpm。runner 自行检出工作区，无需 actions/checkout。
-# 工具要求：Git 2.36+、uv、Node.js 22（含 corepack）和 Bash。Python 3.13 由 uv 按根目录
+# 工具要求：Git 2.36+、uv、Node.js 22（含 corepack）和 Bash 5.1+。Python 3.13 由 uv 按根目录
 # .python-version 获取。runs-on 按 runner 注册标签调整；Gitea 实例请把本文件放到
 # .gitea/workflows/。修改 GitHub 工作流的步骤时同步本文件。
 name: Scaffold checks (self-hosted)
@@ -29,7 +29,7 @@ jobs:
         run: uv run python -X utf8 -m tests ci archive
       - name: Verify project skills and standalone service contents
         run: uv run python -X utf8 -m tests ci standalone
-      - name: Check offline platform behavior, build failures and Docker archives
+      - name: Check offline platform behavior, Compose settings, build failures and Docker archives
         run: uv run python -X utf8 -m tests ci platform
       - name: Verify entry registration, routes and the public catalog
         run: uv run python -X utf8 -m tests ci registry

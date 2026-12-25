@@ -848,6 +848,7 @@ docker compose -p agent-cloud-check -f compose.yaml -f deploy/compose.openai.yam
 
 | 现象 | 排查步骤 |
 | --- | --- |
+| 本机启动报 `INITIALIZATION_FAILED` | 按 `SPRING_PROFILES_ACTIVE` 找到 `backend/app/config/<环境>.env`。检查裸键、未闭合的引号和必填项。进程变量不能跳过文件语法检查。修复后重启，无需贴出文件内容 |
 | 页面显示未接入 | 查看 `GET /api/v1/catalog` 和 `backend/app/registry.py` 中的 `ENTRIES`，确认端口。注册后重启后端并刷新入口。只有自定义展示组件变化才需要更新前端 |
 | 启动时出现 `PORT_IN_USE` 或 `LISTEN_FAILED` | 检查本机端口和监听地址，换端口后同步 `API_PROXY_TARGET`。容器只需调整 `AGENT_HTTP_PORT`。启动后再用 `/api/health` 确认 |
 | 运行表单可用，会话、追踪或知识接口返回 404 | 默认未配置 AgentOS 数据库和知识内容存储。核对开发环境的 `/openapi.json`。本机追踪使用[只读命令](#跟踪一次调用)查询 |
@@ -1033,7 +1034,11 @@ docker compose -p agent-check ps -a
 
 **配置来源**
 
-本机可用进程变量覆盖服务配置。Compose 的 `env_file` 读取 `backend/app/config/<环境>.env`。请显式填写 `KEY=VALUE`，避免裸键或变量引用引入宿主环境中的模型参数和令牌，详见[启动方式与配置来源](../README.md#启动方式与配置来源)。根目录 `.env` 用于编排变量替换。兼容模型密钥始终保存在单独的私有 YAML 中。参见 [Compose 环境文件](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/)和 [docker run 参数](https://docs.docker.com/reference/cli/docker/container/run/#env)。
+服务参数写入 `backend/app/config/<环境>.env`，每行显式填写 `KEY=VALUE`。根目录 `.env` 用于 Compose 编排变量替换。OpenAI 兼容模型密钥始终保存在单独的私有 YAML 中。
+
+- 本机 Python 读取文件后应用同名进程变量。免令牌联调时，在开发文件中写 `AGENT_API_KEY=`，并确认启动终端未设置该变量。
+- [Compose](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/) 的裸键和变量引用可能取到宿主值。`AGENT_API_KEY=` 显式留空。改动后重新创建容器，核对 `/api/health` 的 `profile` 和 `auth_required`。
+- [docker run --env-file](https://docs.docker.com/reference/cli/docker/container/run/#env) 也可能从宿主读取裸键，但不会展开 `${变量名}`。跨启动方式复用的令牌建议使用随机十六进制字符串，避免 `$` 触发 Compose 替换。详见[启动方式与配置来源](../README.md#启动方式与配置来源)。
 
 先按下文打包或 `docker load` 导入 `agno-starter:latest`。仅执行 `docker compose -p agent-check up --build` 时使用的是 Compose 项目标签，需要先确认实际镜像名。已有对应标签且已准备 `backend/app/config/dev.env` 时，可从根目录直接运行。容器入口固定后端监听 `127.0.0.1:7777`，可共用带本机端口的环境文件。用 `-p` 调整宿主端口，使用未占用的容器名。
 

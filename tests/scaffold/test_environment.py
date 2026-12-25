@@ -3,7 +3,6 @@
 import io
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend.app.core.profile import select_profile
+from scripts import check_env
 from tests.packaging.test_build import BASH, run_entrypoint
 
 
@@ -42,8 +42,6 @@ class EnvironmentTest(unittest.TestCase):
         )
 
     def run_checks(self, *args, python="3.13.4", missing="", environ=None, hooks=None, **overrides):
-        from scripts import check_env
-
         versions = {
             "git": "git version 2.45.2.windows.1",
             "uv": "uv 0.11.25",
@@ -229,23 +227,26 @@ class EnvironmentTest(unittest.TestCase):
 
 
 class ComposeProfileTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            output = check_env.version(("docker", "compose", "version", "--short"))
+            release = check_env.numbers(output)
+        except ValueError as exc:
+            raise unittest.SkipTest(f"Docker Compose 不可用，{exc}") from exc
+        if release < check_env.MIN_COMPOSE:
+            raise unittest.SkipTest("解析 env_file 需要 Docker Compose 2.24.0 及以上")
+
     def setUp(self):
-        docker = shutil.which("docker")
-        if (
-            not docker
-            or subprocess.run(
-                [docker, "compose", "version"], capture_output=True, timeout=10
-            ).returncode
-        ):
-            self.skipTest("需要 Docker Compose 解析编排")
         self.template = (Path(__file__).resolve().parents[2] / "compose.yaml").read_bytes()
         self.env = {
             k: v
             for k, v in os.environ.items()
-            if not k.startswith("COMPOSE_") and k not in {"APP_ENV", "SPRING_PROFILES_ACTIVE"}
+            if not k.startswith(("COMPOSE_", "AGENT_", "MODEL_", "AZURE_OPENAI_"))
+            and k not in {"APP_ENV", "SPRING_PROFILES_ACTIVE"}
         }
         self.command = [
-            docker,
+            "docker",
             "compose",
             "-p",
             "profile-check",
@@ -261,6 +262,21 @@ class ComposeProfileTest(unittest.TestCase):
             self.command, cwd=tmp, input=self.template, env={**self.env, **case}, timeout=10
         )
         return json.loads(config)["services"]["agent"]
+
+    def test_env_file_token_sources(self):
+        host = {"AGENT_API_KEY": "host-only"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "backend/app/config/dev.env"
+            path.parent.mkdir(parents=True)
+            for statement, expected in (
+                ("AGENT_API_KEY=", ""),
+                ("AGENT_API_KEY", "host-only"),
+                ("AGENT_API_KEY=${AGENT_API_KEY}", "host-only"),
+            ):
+                with self.subTest(statement=statement):
+                    path.write_text(statement + "\n", encoding="utf-8")
+                    actual = self.service(tmp, host)["environment"]
+                    self.assertEqual(actual["AGENT_API_KEY"], expected)
 
     def test_service_uses_selected_file_and_keeps_host_credentials_out(self):
         host = {
@@ -280,8 +296,6 @@ class ComposeProfileTest(unittest.TestCase):
             self.assertNotIn("AGENT_PORT", service["environment"])
             self.assertEqual(str(service["ports"][0]["published"]), "18778")
             self.assertEqual(service["ports"][0]["target"], 80)
-            (folder / "test.env").write_text("AGENT_API_KEY=\n", encoding="utf-8")
-            self.assertEqual(self.service(tmp, host)["environment"]["AGENT_API_KEY"], "")
             (folder / "test.env").write_text(
                 "MODEL_PROVIDER=local\nAGENT_API_KEY=file-only\nAGENT_PORT=7778\n",
                 encoding="utf-8",

@@ -318,6 +318,7 @@ class WorkflowTest(unittest.TestCase):
                 "tests.packaging.test_build.BuildTest.test_save_failure_preserves_archive",
                 "tests.packaging.test_docker_archive.DockerArchiveTest.test_exact_legacy_layout_and_ordered_layers",
                 "tests.scaffold.test_environment.EnvironmentTest.test_preflight_identifies_worktree_instructions_and_registry",
+                "tests.scaffold.test_environment.ComposeProfileTest.test_env_file_token_sources",
                 "tests.integration.test_smoke.SmokeTest.test_unicode_catalog_paths_are_encoded_once_for_http",
             ),
             "current": ("tests.scaffold.test_delivery.DeliveryTest.test_current_project",),
@@ -395,9 +396,11 @@ class WorkflowTest(unittest.TestCase):
         }
         with patch.dict(GROUPS, complete):
             self.assert_required_coverage()
-        with patch.dict(GROUPS, {"protocols": ("tests/test_agent.py",)}):
-            with self.assertRaisesRegex(AssertionError, "test_http.py"):
-                self.assert_required_coverage()
+        with (
+            patch.dict(GROUPS, {"protocols": ("tests/test_agent.py",)}),
+            self.assertRaisesRegex(AssertionError, "test_http.py"),
+        ):
+            self.assert_required_coverage()
         for group, target in (
             ("protocols", "tests/test_http.py::test_removed"),
             ("platform", "tests.packaging.test_build.BuildTest.test_removed"),

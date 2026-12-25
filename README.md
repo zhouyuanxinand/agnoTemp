@@ -192,7 +192,7 @@ agnoTemp/
 
 Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTIVE` 和 `AGENT_HTTP_PORT`。首次启动可省略这些设置。服务参数写入上表的环境文件，修改后重建容器。运行命令见[部署手册](documents/Agent开发操作手册.md#生产配置与离线交付)。
 
-共用环境文件时，请给服务参数显式赋值。Compose 遇到单独一行 `AGENT_API_KEY` 或 `AGENT_API_KEY=${AGENT_API_KEY}` 时可能取到宿主值，本机 Python 不展开变量。开发环境确实要留空时写 `AGENT_API_KEY=`。跨启动方式复用的服务令牌建议使用随机十六进制字符串，避免 `$` 触发替换。启动后核对 `/api/health` 的 `auth_required`。
+共用环境文件时，每行显式写 `KEY=VALUE`。Compose 遇到裸键 `AGENT_API_KEY` 或 `AGENT_API_KEY=${AGENT_API_KEY}` 时可能取到宿主值。开发环境需要留空时写 `AGENT_API_KEY=`。本机 Python 还需清除启动进程中的同名变量。启动后核对 `/api/health` 的 `auth_required`。
 
 ### 后端加载顺序
 
@@ -206,7 +206,7 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 
 各环境的 `.env.example` 将 `MODEL_PROVIDER` 保持为注释。沿用 YAML 默认模型时无需设置该项。
 
-本机 Python 启动时会检查当前环境的 `.env`。每项写成 `KEY=VALUE`，可像样例一样用 `KEY=` 留空。只写键名、引号未闭合等语法错误会阻止启动。遇到 `INITIALIZATION_FAILED` 时，先核对所选环境文件的格式与必填项。Compose 和直接运行镜像时，环境文件由各自的启动工具解析。
+本机 Python 先检查所选环境的 `.env`，再应用进程变量，文件中的变量引用按原文读取。裸键或引号未闭合会阻止启动，即使进程已提供同名变量。遇到 `INITIALIZATION_FAILED` 时，先核对文件格式与必填项。容器的环境文件由 Compose 或 Docker CLI 解析。
 
 | 环境 | 默认模型 | 文件与行为 |
 | --- | --- | --- |

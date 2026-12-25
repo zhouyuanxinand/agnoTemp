@@ -78,9 +78,12 @@ JSON 就是最终成果时直接使用 `eval`。有额外必验项且响应可�
 
 ## 在根目录运行
 
-使用 uv 和 Python 3.13。按本次变更选命令，`check` 必须给出具体模块或用例。镜像脚本回归需要 Bash，Windows 可用 Git Bash。
+使用 uv 和 Python 3.13。按本次变更选命令，`check` 必须给出具体模块或用例。
 
-`tests.scaffold.test_environment` 和 `tests.packaging.test_build` 会在本机执行容器入口脚本。脚本用到关联数组和 `wait -n -p`，需要 Bash 5.1 及以上。macOS 自带的 Bash 3.2 会报 `declare: -A: invalid option`。请将新版 Bash 所在目录放到当前终端的 `PATH` 前面，用 `bash --version` 确认后再运行测试。仅启动本机服务或通过 Compose 启动镜像无需升级宿主机 Bash。
+本机执行容器入口脚本的用例需要 Bash 5.1 及以上，脚本用到了关联数组和 `wait -n -p`。直接启动 Python 服务或使用 Compose 启动镜像不要求宿主机升级 Bash。
+
+- Linux 和 macOS 的预检会提示 Bash 版本。用 `bash --version` 核对，版本过低时将新版 Bash 所在目录放到当前终端的 `PATH` 前面。
+- Windows 预检跳过 Bash。[入口测试](packaging/test_build.py)通过 `git.exe` 定位同一 Git 安装目录下的 `bin/bash.exe`。在对应的 Git Bash 中运行 `bash --version`，版本过低时更新 Git for Windows。单独调整其他 Bash 的 `PATH` 不会改变测试使用的解释器。
 
 ```sh
 uv run python -m tests check tests.governance.test_boundaries
@@ -105,7 +108,7 @@ GitHub、Forgejo 和本机共用 [CI 用例清单](ci.py)。[工作流测试](go
 | 组名 | 核对内容 |
 | --- | --- |
 | `governance`、`archive`、`standalone` | 测试隔离与工作流、源码包、独立服务和开发技能 |
-| `platform` | 环境与锁文件、Nginx、协议、迁移、离线评测、构建失败保护与 Docker 归档校验 |
+| `platform` | 环境与锁文件、Compose 变量解析、Nginx、协议、迁移、离线评测、构建失败保护与 Docker 归档校验 |
 | `registry` | 注册、路由、输入映射与实际清单 |
 | `protocols` | 空项目、鉴权、结构化输出、AG-UI 与原生流终态 |
 | `runtime` | 配置、OpenAI 兼容和 Azure 模拟传输、组合执行、工具、运行控制与可观测性 |
@@ -132,7 +135,7 @@ uv run --project backend --locked python -X utf8 -m tests ci current
 uv run --project backend --locked python -X utf8 -m tests ci handbook
 ```
 
-以上分组无需启动 Docker。`ci platform` 检查平台测试工具，`platform --port <端口>` 连接真实服务。`git hook run pre-commit` 仅检查暂存区。
+以上分组无需启动 Docker 引擎。`ci platform` 检查平台测试工具，使用 `docker compose config` 和合成令牌验证环境选择、裸键、变量引用和显式空值。Compose 不可用或版本低于 2.24.0 时跳过这些解析用例。`platform --port <端口>` 连接真实服务。`git hook run pre-commit` 仅检查暂存区。
 
 前端步骤在子目录运行，Corepack 会读取 `frontend/package.json` 中固定的 pnpm 版本。`ci current` 运行 `test_current_project`，用当前交付源码启动隔离的免令牌 `local` 服务，复用工作区前端依赖执行 `platform`。原生清单、公开清单、`SAMPLES` 和 `previewCases` 的 ID 必须一致，包括使用通用 JSON 展示的入口。零业务时验证空清单和调试台引导页。
 
@@ -159,7 +162,7 @@ uv run --project backend --locked python -X utf8 -m tests check tests.scaffold.t
 
 ### 自建仓库的工作流
 
-[自建仓库工作流](../.forgejo/workflows/ci.yml)在 Gitea 或 Forgejo 上执行同一组检查。通过 uv 调用 Python，优先使用运行器已有的 pnpm。运行器负责检出源码，需预装 Git 2.36+、uv 0.11+、Bash 和带 Corepack 的 Node.js 22。uv 按根目录的 `.python-version` 选择 Python 3.13。请按运行器标签设置 `runs-on`，Gitea 项目将工作流放在 `.gitea/workflows/`。调整分组选择器时修改 [ci.py](ci.py)。重命名关键用例时同步更新[工作流测试](governance/test_boundaries.py)中的独立清单。新增分组或调整执行顺序时，同步两份工作流和本地复现步骤。
+[自建仓库工作流](../.forgejo/workflows/ci.yml)在 Gitea 或 Forgejo 上执行同一组检查。通过 uv 调用 Python，优先使用运行器已有的 pnpm。运行器负责检出源码，需预装 Git 2.36+、uv 0.11+、Bash 5.1+ 和带 Corepack 的 Node.js 22。uv 按根目录的 `.python-version` 选择 Python 3.13。请按运行器标签设置 `runs-on`，Gitea 项目将工作流放在 `.gitea/workflows/`。调整分组选择器时修改 [ci.py](ci.py)。重命名关键用例时同步更新[工作流测试](governance/test_boundaries.py)中的独立清单。新增分组或调整执行顺序时，同步两份工作流和本地复现步骤。
 
 ### 本机平台验收
 

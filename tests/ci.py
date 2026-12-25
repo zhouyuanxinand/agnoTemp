@@ -17,7 +17,7 @@ CHECKS = {
     "platform": (
         "tests.evals.test_evaluation",
         "tests.scaffold.test_delivery.DeploymentFailureTest",
-        "tests.scaffold.test_environment.EnvironmentTest",
+        "tests.scaffold.test_environment",
         "tests.integration.test_smoke",
         "tests.integration.test_migration",
         "tests.packaging.test_build",

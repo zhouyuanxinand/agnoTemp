@@ -17,6 +17,7 @@ from backend.app.core.profile import select_profile
 from scripts.docker_archive import check_engine
 
 ROOT = Path(__file__).resolve().parents[1]
+MIN_COMPOSE = (2, 24, 0)
 
 
 def version(command: tuple[str, ...]) -> str:
@@ -31,6 +32,7 @@ def version(command: tuple[str, ...]) -> str:
     try:
         result = subprocess.run(
             [executable, *args],
+            check=False,
             # Corepack 按当前目录的 packageManager 选择 pnpm。
             cwd=ROOT / "frontend" if command[0] == "pnpm" else ROOT,
             capture_output=True,
@@ -73,6 +75,7 @@ def hooks_hint() -> str | None:
     try:
         configured = subprocess.run(
             ["git", "config", "--get", "core.hooksPath"],
+            check=False,
             cwd=ROOT,
             capture_output=True,
             encoding="utf-8",
@@ -81,6 +84,7 @@ def hooks_hint() -> str | None:
         )
         location = subprocess.run(
             ["git", "rev-parse", "--git-path", "hooks/pre-commit", "--show-prefix"],
+            check=False,
             cwd=ROOT,
             capture_output=True,
             encoding="utf-8",
@@ -179,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
                 if system != "linux":
                     raise ValueError("未检测到 Linux 引擎")
                 display += " linux"
-            if name == "Compose" and release < (2, 24, 0):
+            if name == "Compose" and release < MIN_COMPOSE:
                 raise ValueError(display)
             if name == "Bash" and release < (5, 1, 0):
                 raise ValueError(display)

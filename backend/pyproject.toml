@@ -16,7 +16,8 @@ dependencies = [
     "opentelemetry-api>=1.46,<2",
     "opentelemetry-sdk>=1.46,<2",
     "pydantic>=2.13,<3",
-    "python-dotenv>=1.1,<2",
+    # 严格校验依赖 dotenv.parser.parse_stream 的逐行解析结果，升级时复验配置读取。
+    "python-dotenv==1.2.4",
     "pyyaml>=6,<7",
     # Agno 的 SQLite 模块同时导入 SQLAlchemy 同步与异步接口。
     "sqlalchemy[asyncio]>=2.0,<2.2",
