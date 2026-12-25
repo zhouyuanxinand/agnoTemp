@@ -203,6 +203,15 @@ def check_single(parent, ref, name, expected):
     verify_installed(single, ref, {sid: expected[sid]})
     output = command(single, "selfcheck", "--group", name, prefix=["-m", "tests"])
     require("FAIL=0 UNKNOWN=0 exit=0" in output, "missing single result")
+    if name == "skill-effectiveness":
+        version, artifact, projection = expected[sid]
+        body = projection["SKILL.md"].split("---", 2)[2].strip().encode()
+        evidence = (
+            f"candidate={name} version={version} commit={ref} artifact_sha256={artifact} "
+            f"installed_sha256={digest(encode(projection))} body_sha256={digest(body)}"
+        )
+        require(evidence in output.splitlines(), "missing or inconsistent explicit read")
+        print(evidence)
     print("single", name, expected[sid][0], output.splitlines()[-1], flush=True)
 
 

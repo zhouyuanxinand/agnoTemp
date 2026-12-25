@@ -60,21 +60,24 @@ python -m tests selfcheck --group release-verification
 
   在发起调用前保留独立的 `PageRequest`，核对预定工具、目标和页码。动作和回执彼此相符也不能替代此项。先检查已知摘要冲突、参数偏离和明确拒绝，再判断其余证据是否齐全。
 
-- **失败回放**　[合成响应](quality/replay_cases.jsonl)复用评测用例格式，扩展时添加唯一 ID、合成目标、有序响应和独立预期。策略只收到本次响应。[驱动](quality/replay.py)每轮重置虚拟时钟和游标，旧策略在第 2 步、0 秒误将 pending 当成可通知，替身拒绝。仅更换策略后应等待，在 5 秒 ready 后尝试并获准一次。还核对立即就绪、预算耗尽、未知状态。只在内存计数，缺响应不调用真实工具。首个策略差异和目标是否达成分开检查。
+- **失败回放**　[合成录制](quality/replay_cases.jsonl)与[独立核验规则](quality/replay.py)分开维护。CLI 在运行旧策略前，按事前声明的 `PLANS` 检查起始目标、完整响应序列、输入字段及修复预期。扩展用例时同时评审独立计划和 JSONL。变更录制时不能用它覆盖基准。每轮从零次查询、零次通知开始，策略只见当前查询的目标和响应。通知仅在内存中记账。
 
-  `compare` 的每轮输入为固定条件、有序轨迹、终态或汇总。导出契约按目标、响应带和虚拟时间独立核对查询、决策、通知目标、尝试序号、接收结果与次数。首个违约按实际步骤定位。缺录制响应判 UNKNOWN，旧策略成功或出现其他失败则停止修复归因。仅忽略事件顶层的随机 `event_id` 和采集时刻 `observed_at`，保留虚拟时间 `at`、业务顺序和重复尝试。紧凑的单查询契约只接受固定的（目标，响应）和查询、决策两步。
+  多步导出协议从 0 秒开始，每轮最多查两次。一次查询和其决策占两个步骤。原失败必须在第 1 步查到 pending，随后第 2 步立即尝试通知并被拒绝，原因为 premature。仅允许该轮保留一条供修复轮使用的 ready。修复轮先等待，5 秒时第 3 步收到 ready，第 4 步通知一次并获准。另有立即就绪、等待超时、未知状态三个单轮对照。未声明的剩余响应、额外动作、次数或顺序漂移均失败。首个失配会给出步骤、脱敏字段名和原因，输入值与未知键名不进入诊断。缺字段与显式 null 分别显示 missing 和 null，均不能证明必需证据已取得。等待时明确记录无通知对象的 null 是合法值。协议状态字符串 unknown 只在预定的未知状态对照中触发复核。
+
+  `compare(old, new, failure, goal, *, plan=None, detailed=False)` 接收两份（条件、事件序列、终态或汇总）。用 `plan=ExportPlan(事前目标, ("pending", "ready"))` 核实原失败与修复。省略计划时只能确认两轮目标一致，无法证明目标符合外部记录。用 `detailed=True` 获取字段级定位。只忽略事件顶层的随机 `event_id` 和采集时刻 `observed_at`，保留虚拟时间、业务顺序和尝试。单轮核查用 `check_trace`。紧凑映射只支持固定零库存的一次查询和一次决策，核对同一目标下 allow 改为 reject。它无法证明真实请求、时序、重试或外部交付。其他协议、任意长度的原始轨迹及混用两种格式均不能通过。
 
 - **版本一致性**　[演练](quality/release.py)在临时 Git 仓生成两个合成版本，调用真实 lock、update、sync --frozen、check 和离线 rollback。预定 A 默认 2.0.0 → 2.0.1 → 2.0.0，B 始终 2.0.0。每个会话保留创建时的 Agno 消费者，用相同会话身份读取正文和 BriefHistory 检查点。基线先有存量会话，每阶段各建一个并复测全部旧会话，共 18 格。回退后升级期创建的 A 会话仍用 2.0.1。缺旧缓存时应拒绝并保持现场，恢复缓存后另验真正回退。版本冲突停止，未决动作只查合成账本，不自动重发。回退无法撤销已生效操作。此策略只适用于探针，未验证分布式缓存、持久队列或生产会话。
 
-**双仓复验**　保留本机完整宿主历史（含 `945a2e8`）、模板三包锁、完整技能 Git 仓及 tar。默认从同级 `agnoTempSkills` 只读取得指定提交。技能仓位于其他目录时可加 `--source <本机仓库路径>`。以下两条配对命令分别适用于持有对应候选对象的开发副本。
+**双仓复验**　保留本机完整宿主历史（含 `945a2e8`）、模板三包锁、完整技能 Git 仓及 tar。默认从同级 `agnoTempSkills` 只读取得指定提交。技能仓位于其他目录时可加 `--source <本机仓库路径>`。以下三条配对命令分别适用于持有对应候选对象的开发副本。
 
 ```sh
 python -m tests check tests.quality.test_quality
 python -m tests.quality.paired --ref ab57423f6e88e64f60f2566f718e3875d1f85caf
 python -m tests.quality.paired --ref 0b0c42796f224cdbb8f69af5fda54a3606df3311
+python -m tests.quality.paired --ref 9ff105dfb396101219de766ef322d81c3ff5977c
 ```
 
-[配对脚本](quality/paired.py)在临时副本复核原锁、旧宿主逐包拒绝、逐包单装及六包组合。写锁前先从指定提交的 Git 文件独立读取各自版本并计算完整包摘要，核对安装快照、投影和正文。新版中生效与回退指引为 1.0.2，回放指引仍为 1.0.1。缺包、错版、包摘要不符或正文漂移均应拒绝。同名自检都要实际执行。24 条选用样例由人工转写为合成条件，宿主计算判定后再核对答案和步骤。重试次数是题设数据。9 条拒选只核对清单，实际自动选择仍须另开助手会话验证。脚本不执行来源仓代码。参考阿里云 Agent Handbook 的 [Q46](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q46-skill-evidence.md)、[Q41](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q41-replay.md) 和 [Q50](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q50-rollback-state.md)。
+[配对脚本](quality/paired.py)在临时副本复核原锁、旧宿主逐包拒绝、逐包单装及六包组合。写锁前先从指定提交的 Git 文件独立读取各自版本并计算完整包摘要，核对安装快照、投影和正文。0b0c427 中生效和回退指引为 1.0.2，回放指引为 1.0.1。9ff105d 仅将生效指引升至 1.0.3。单装生效组还要核对显式读取的提交、版本及正文摘要。缺包、错版、包摘要不符或正文漂移均应拒绝。同名自检都要实际执行。24 条选用样例由人工转写为合成条件，宿主计算判定后再核对答案和步骤。重试次数是题设数据。9 条拒选只核对清单，实际自动选择仍须另开助手会话验证。脚本不执行来源仓代码。参考阿里云 Agent Handbook 的 [Q46](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q46-skill-evidence.md)、[Q41](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q41-replay.md) 和 [Q50](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q50-rollback-state.md)。
 
 ## 离线评测
 

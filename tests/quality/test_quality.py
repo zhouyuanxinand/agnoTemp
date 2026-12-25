@@ -318,6 +318,131 @@ class QualityTest(unittest.TestCase):
             cases.write_bytes(b"\n".join(encode(row) for row in rows))
             self.assertIn("缺录制响应", run(UNKNOWN))
 
+    def test_replay_checks_both_rounds_against_an_independent_plan(self):
+        plan = replay.ExportPlan("synthetic-index", ("pending", "ready"))
+        inputs = dict(target=plan.target, responses=list(plan.responses))
+        old = (inputs, *replay.replay(inputs, replay.legacy))
+        new = (inputs, *replay.replay(inputs, replay.fixed))
+
+        def compare(before, after):
+            return replay.compare(before, after, "premature", "sent", plan=plan, detailed=True)
+
+        self.assertEqual(compare(old, new), (PASS, "第 2 步决策"))
+        for change, verdict, step, field in (
+            (dict(target="private-change"), FAIL, 1, "target"),
+            (dict(extra="private-change"), FAIL, 1, "protocol"),
+            (dict(responses=["unknown", "ready"]), FAIL, 1, "response"),
+            (dict(responses=["pending", "pending"]), FAIL, 3, "response"),
+            (dict(responses=["pending", None]), UNKNOWN, 3, "response"),
+            (dict(responses=["pending"]), UNKNOWN, 3, "response"),
+            (dict(responses=["pending", "ready", "private-change"]), FAIL, 5, "response"),
+        ):
+            changed = {**inputs, **change}
+            for left, right in (((changed, *old[1:]), new), (old, (changed, *new[1:]))):
+                with self.subTest(step=step, field=field):
+                    status, location = compare(left, right)
+                    self.assertEqual(status, verdict)
+                    self.assertIn(f"第 {step} 步", location)
+                    self.assertIn("field=" + field, location)
+                    self.assertNotIn("private-change", location)
+
+        # 两轮同步漂移也不应通过。旧策略仍会提前通知，但触发它的状态已经改变。
+        for response in ("unknown", "private-change"):
+            changed = dict(inputs, responses=[response, "ready"])
+            before = (changed, *replay.replay(changed, replay.legacy))
+            after = (changed, *replay.replay(changed, replay.fixed))
+            self.assertEqual(before[2]["result"], "premature")
+            self.assertEqual(compare(before, after)[0], FAIL)
+        self.assertEqual(compare(old, (inputs, new[1], dict(new[2], accepted=None)))[0], UNKNOWN)
+        self.assertEqual(compare((inputs, old[1], dict(old[2], result="other")), new)[0], FAIL)
+        # 等待动作要求明确记录无通知目标。缺键与值为 null 不等价。
+        trace = list(new[1])
+        trace[1] = {k: v for k, v in trace[1].items() if k != "target"}
+        status, location = compare(old, (inputs, trace, new[2]))
+        self.assertEqual(status, UNKNOWN)
+        self.assertIn("field=target reason=missing", location)
+
+    def test_compact_and_raw_protocols_are_not_interchangeable(self):
+        before = (("sku", 0), ("poll", "allow"), "allow")
+        after = (("sku", 0), ("poll", "reject"), "reject")
+
+        def compare(left, right):
+            return replay.compare(left, right, "allow", "reject", detailed=True)
+
+        self.assertEqual(compare(before, after)[0], PASS)
+        for invalid in (
+            (("sku", False), *after[1:]),
+            (("sku", None), *after[1:]),
+            (("sku", 0), ("poll", "poll", "reject"), "reject"),
+            (("sku", 0), ("poll", "reject", None), "reject"),
+            (("sku", 0), ("reject", "poll"), "reject"),
+            (("sku", 0), ("poll", "allow"), "reject"),
+            ({"target": "sku", "responses": [0]}, *after[1:]),
+        ):
+            self.assertNotEqual(compare(before, invalid)[0], PASS)
+        self.assertNotEqual(
+            compare((before[0], ("poll", "wait", "allow"), "allow"), after)[0], PASS
+        )
+        self.assertNotEqual(replay.compare(before, after, "arbitrary", "unsupported")[0], PASS)
+
+    def test_cli_rejects_recording_drift_before_attribution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy_template(tmp)
+            source = root / "tests/quality/replay_cases.jsonl"
+            original = source.read_bytes().splitlines()
+            for index, change, status, step, field, reason in (
+                (0, {"target": "sensitive-change"}, FAIL, 1, "target", "mismatch"),
+                (0, {"initial": "sensitive-change"}, FAIL, 1, "protocol", "extra-field"),
+                (0, {"responses": ["unknown", "ready"]}, FAIL, 1, "response", "mismatch"),
+                (0, {"responses": ["ready", "pending"]}, FAIL, 1, "response", "mismatch"),
+                (0, {"responses": ["pending", "unknown"]}, FAIL, 3, "response", "mismatch"),
+                (0, {"responses": ["pending", None]}, UNKNOWN, 3, "response", "null"),
+                (0, {"responses": ["pending"]}, UNKNOWN, 3, "response", "missing"),
+                (0, {"responses": None}, UNKNOWN, 1, "responses", "null"),
+                (0, {}, UNKNOWN, 1, "responses", "missing"),
+                (
+                    0,
+                    {"responses": ["pending", "ready", "sensitive-change"]},
+                    FAIL,
+                    5,
+                    "response",
+                    "unconsumed",
+                ),
+                (
+                    1,
+                    {"responses": ["ready", "sensitive-change"]},
+                    FAIL,
+                    3,
+                    "response",
+                    "unconsumed",
+                ),
+                (3, {"responses": [None]}, UNKNOWN, 1, "response", "null"),
+            ):
+                with self.subTest(index=index, step=step, field=field, reason=reason):
+                    rows = list(map(parse, original))
+                    if change:
+                        rows[index]["input"].update(change)
+                    else:
+                        del rows[index]["input"]["responses"]
+                    source.write_bytes(b"\n".join(map(encode, rows)))
+                    output = command(
+                        root,
+                        "selfcheck",
+                        "--group",
+                        "badcase-replay",
+                        prefix=["-m", "tests"],
+                        fail="exit=1",
+                    )
+                    problem = next(
+                        line for line in output.splitlines() if line.startswith("首个问题")
+                    )
+                    self.assertIn("actual=" + status, problem)
+                    self.assertIn(f"第 {step} 步轨迹 field={field} reason={reason}", problem)
+                    self.assertNotIn("sensitive-change", output)
+                    if index == 0:
+                        self.assertNotIn("reproduced=True", output)
+                        self.assertNotIn("step=difference", output)
+
     def test_broken_strategies(self):
         for name, broken in (
             ("fixed", replay.legacy),
