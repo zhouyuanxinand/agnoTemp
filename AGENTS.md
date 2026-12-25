@@ -21,11 +21,15 @@
 
 ## 按任务读取开发技能
 
-SkillHub M0 使用项目根的 `skills.yaml`、`skills.lock` 和 `skills.snapshot`。使用后端锁定环境，在根目录执行 `python -m skillhub sync --frozen`，用 `python -m skillhub check` 核对受管副本。缺少开发技能时先提示同步，缺少锁或同级技能仓库时请维护者恢复，禁止自选最新版本或声称已执行。详见 [本地接入](README.md#skillhub-本地接入)。
+选定项目技能后，下一步直接用已授权的本地文件或命令工具读取正文。例如在项目根目录执行 `cat ".agents/skills/<技能名>/SKILL.md"`（替换技能名）。只读本项目匹配项，输出截断时补读余下部分，读完整后再按指引处理。
+
+无需先枚举工具或 MCP 资源。列表和口头声明都不能证明已读或无权限。读取失败时说明相对路径、尝试方式和实际错误类别。没有可用读取方式时标明未读取，不推断权限原因，不绕过限制或跨项目查找。
+
+受管技能缺文件时核对项目根的 `skills.yaml`、`skills.lock` 和 `skills.snapshot`。清单和锁均未选用时说明本项目未安装。已锁定但缺副本时提示在后端锁定环境从根目录执行 `python -m skillhub sync --frozen` 和 `python -m skillhub check`。缺少锁或同级技能仓库时请维护者恢复，禁止自选最新版本或声称已执行。详见 [本地接入](README.md#skillhub-本地接入)。
 
 新会话可用 `$agno-selfcheck` 显式选择或提出“检查新入口的输入和工具绑定，做离线自检”。分别核实候选、实际选择、读取正文、执行命令与退出码。发现文件、模拟匹配均不证明真实触发。只从 `.agents/skills/` 读取开发技能，运行期 `backend/app/skills/` 由组件按 `skill_names` 单独绑定。受管副本改动先在来源仓库升版本，同步前保留本地冲突文件。原有架构确认、隔离和发布授权要求继续适用。
 
-首读前按任务目标选择 SkillHub M1 可选开发技能。即使清单只显示名称和路径，也先读匹配的 `SKILL.md` 再判定。资料不全、回执缺失或相互矛盾都属于需要核查的情况。
+按任务目标选择 SkillHub M1 可选开发技能。
 
 - `skill-effectiveness` 按[首读前的意图判别](#首读前先辨别技能核查意图)选择。
 - `badcase-replay` 在固定外部条件下离线复现失败并比较修复前后的行为。
@@ -33,7 +37,7 @@ SkillHub M0 使用项目根的 `skills.yaml`、`skills.lock` 和 `skills.snapsho
 
 执行前核对 `python -m tests selfcheck --help`、项目锁及已同步的开发包，按[验证说明](tests/README.md#skillhub-可选验证)单独运行对应组。按样本和断言分别报告，确定违约判 FAIL，其余缺证标 UNKNOWN，未运行标未测。默认八组不包含这些可选验证。
 
-使用当前仓库 `.agents/skills/` 的项目技能。按以下条件读取对应的 `SKILL.md`，只展开与任务相关的参考资料。
+其他项目技能按以下条件选择，只展开与任务相关的参考资料。
 
 - 新 PRD、技术方案或重大变更先用[需求分析与架构选型](.agents/skills/agno-architecture/SKILL.md)。本轮只分析，给出建议并请求确认后停下。即使材料同时涉及前后端，也等用户确认后再使用开发技能。
 - 方案确认后，新增或修改 Agent、Team、Workflow 公开入口时使用[入口开发与联调](.agents/skills/agno-entry-development/SKILL.md)。
