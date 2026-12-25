@@ -2,13 +2,14 @@
 
 import asyncio
 from collections import defaultdict, deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from time import perf_counter, time_ns
 
 from agno.models.response import ModelResponse, ModelResponseEvent
 
 from app.core.tracing import record_detail
+from app.harness.budget import BudgetExceeded
 from app.harness.execution import active_run, error_code, milliseconds
 
 
@@ -43,6 +44,9 @@ def _observe_model(model, kwargs):
     outcome = "error"
     try:
         yield
+    except BudgetExceeded:
+        # 未通过预占的下一轮尚未调用模型，不计入失败请求。
+        raise
     except (asyncio.CancelledError, GeneratorExit):
         failure = "RUN_CANCELLED"
         outcome = "cancelled"
@@ -94,8 +98,37 @@ def _observe_model(model, kwargs):
             )
 
 
+@contextmanager
+def _turn(assistant_message):
+    stats = active_run.get()
+    budget = stats.budget if stats else None
+    if budget:
+        budget.reserve_turn()
+    yield
+    if budget and budget.remaining is not None:
+        usage = _token_fields(assistant_message.metrics)
+        budget.settle(usage["input_tokens"], usage["output_tokens"])
+
+
+async def _iterate(source):
+    for item in source:
+        yield item
+
+
 class ObservedModel:
     """沿用 Agno 的异步执行、重试和工具循环。"""
+
+    # Agno 2.5.5 的 aresponse 内部可能经过多次模型请求。只在每轮入口预占。
+    async def _aprocess_model_response(self, messages, assistant_message, *args, **kwargs):
+        with _turn(assistant_message):
+            await super()._aprocess_model_response(messages, assistant_message, *args, **kwargs)
+
+    async def aprocess_response_stream(self, messages, assistant_message, *args, **kwargs):
+        with _turn(assistant_message):
+            async for event in super().aprocess_response_stream(
+                messages, assistant_message, *args, **kwargs
+            ):
+                yield event
 
     async def aresponse(self, *args, **kwargs):
         with _observe_model(self, kwargs):
@@ -117,10 +150,19 @@ class ObservedModel:
                 yield event
 
     async def arun_function_call(self, function_call):
-        result = await super().arun_function_call(function_call)
         stats = active_run.get()
+        name = function_call.function.name
+        if stats and stats.budget:
+            stats.budget.reserve_tool()
+            async with stats.budget.slot(name):
+                result = await super().arun_function_call(function_call)
+            # SDK 先 gather 工具，再消费生成器。不能一直持有创建阶段的槽。
+            if stats.budget.slots and isinstance(function_call.result, Iterator):
+                function_call.result = _iterate(function_call.result)
+        else:
+            result = await super().arun_function_call(function_call)
         if stats and isinstance(function_call.result, AsyncIterator):
-            function_call.result = stats.tool_stream(function_call.result)
+            function_call.result = stats.tool_stream(function_call.result, name)
         return result
 
     async def arun_function_calls(self, function_calls, *args, **kwargs):

@@ -27,8 +27,13 @@ def pnpm_test(files: list[str] | tuple[str, ...], *, env=None) -> int:
 
 
 def main() -> int:
+    from . import selfcheck
+
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    audit = commands.add_parser("selfcheck", help="按组运行开发自检和隔离项目联调")
+    audit.add_argument("--group", choices=selfcheck.GROUPS, help="只检查一组")
+    audit.add_argument("--entry", help="联调后追加已注册入口的合成 JSONL 评测")
     selected = commands.add_parser("check", help="运行具名的根目录测试模块或用例")
     selected.add_argument("names", metavar="tests.包.模块", nargs="+")
     ci = commands.add_parser("ci", help="复现指定的 CI 检查组")
@@ -77,6 +82,10 @@ def main() -> int:
     args = parser.parse_args()
     if not authorize(scan(), "执行平台测试"):
         return 2
+    if args.action == "selfcheck":
+        if args.entry is not None and args.group not in (None, "project"):
+            parser.error("--entry 需要 project 组")
+        return selfcheck.run(args.group, args.entry)
     if args.action == "ci":
         args.names = GROUPS[args.group]
         if not args.names:

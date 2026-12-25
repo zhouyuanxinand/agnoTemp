@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from app.core.observability import guard_stream_tracing, log_event, request_context
 from app.core.tracing import finish_span, record_detail, start_run
 
+from .budget import Budget, BudgetExceeded, current_budget
 from .deadline import expired_budget
 
 
@@ -40,6 +41,8 @@ def milliseconds(seconds: float | None) -> float | None:
 @dataclass
 class RunStats:
     identity: dict
+    budget: Budget | None = field(default_factory=current_budget)
+    pages: dict = field(default_factory=dict, repr=False)
     tool_workers: set[asyncio.Task] = field(default_factory=set)
     errors: dict[str, str] = field(default_factory=dict)
     usage: dict[str, tuple[int, int]] = field(default_factory=dict)
@@ -76,14 +79,21 @@ class RunStats:
         with self.capture():
             result = await invoke(*args, stream=False, **kwargs)
         self.collect(result)
+        if self.budget:
+            self.budget.check()
         return result
 
-    async def tool_stream(self, source):
+    async def tool_stream(self, source, name):
         worker = asyncio.current_task()
         self.tool_workers.add(worker)
         try:
-            async for item in source:
-                yield item
+            if self.budget:
+                async with self.budget.slot(name):
+                    async for item in source:
+                        yield item
+            else:
+                async for item in source:
+                    yield item
         finally:
             self.tool_workers.discard(worker)
 
@@ -118,6 +128,8 @@ class RunStats:
             while True:
                 with self.capture():
                     event = await anext(source, end)
+                if self.budget:
+                    self.budget.check()
                 if event is end:
                     return
                 if hasattr(event, "metrics") or hasattr(event, "step_results"):
@@ -214,6 +226,8 @@ class RunError(Exception):
 
 
 def error_code(exc: Exception) -> str:
+    if isinstance(exc, BudgetExceeded):
+        return str(exc)
     if isinstance(exc, RunError):
         return exc.code
     if isinstance(exc, ValidationError):
@@ -277,6 +291,8 @@ async def observe_run(component, kwargs):
         context.run.running = True
     try:
         yield stats
+        if stats.budget:
+            stats.budget.check()
         outcome = "success"
     except (asyncio.CancelledError, GeneratorExit):
         fields["error_code"] = "RUN_CANCELLED"
@@ -289,6 +305,10 @@ async def observe_run(component, kwargs):
         fields["error_type"] = type(exc).__name__
         if fields["error_code"] == "RUN_CANCELLED":
             outcome = "cancelled"
+        elif stats.budget and stats.budget.failure:
+            fields["error_code"] = stats.budget.failure
+            fields["error_type"] = "BudgetExceeded"
+            raise RunError(component.id, stats.budget.failure) from None
         raise
     finally:
         if budget := expired_budget():
@@ -296,6 +316,7 @@ async def observe_run(component, kwargs):
             fields.update(error_code="RUN_TIMEOUT", budget_ms=round(budget * 1000))
         if outcome != "success":
             await stats.cancel_pending()
+        stats.pages.clear()
         # 2.5.5 的 Workflow 中断会跳过清理。最后一段交付时也可能收到迟到的取消。
         if (isinstance(component, Workflow) and outcome != "success") or (
             context and context.run and context.run.cancelling

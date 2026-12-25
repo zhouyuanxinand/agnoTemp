@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agno 开发自检与评测"
+  short_description: "按改动选择离线探针，核对运行、流式输出和最终交付"
+  default_prompt: "使用 $agno-selfcheck 选择并运行当前入口的离线验收，报告失败组及未核验范围。"

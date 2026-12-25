@@ -8,7 +8,10 @@
 !/.agents/skills/*/agents/openai.yaml
 !/.agents/skills/*/references/
 !/.agents/skills/*/references/*.md
+!/.agents/skills/*/references/*.txt
 !/.agents/skills/*/assets/
+!/.agents/skills/*/assets/*.md
+!/.agents/skills/*/assets/*.txt
 !/.agents/skills/*/assets/*.svg
 /.agents/skills/**/.*
 /.agents/skills/**/credentials.*
@@ -86,6 +89,7 @@ coverage.xml
 /frontend/coverage/
 
 # Local artifacts
+/.skillhub/
 /services/
 *.tar
 *.tar.*

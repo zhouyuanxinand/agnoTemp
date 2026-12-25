@@ -32,21 +32,22 @@ git rev-parse --show-toplevel
 git ls-files -- ".agents/skills/*/SKILL.md"
 ```
 
-第一条应输出当前项目的绝对路径。如果指向上级仓库，先核对所在目录。第二条应列出以下三个文件。刚执行 `git init` 时，尚未纳入版本管理的文件不会出现在列表中。
+第一条应输出当前项目的绝对路径。如果指向上级仓库，先核对所在目录。第二条应列出模板中的以下四个文件。刚执行 `git init` 时，尚未纳入版本管理的文件不会出现在列表中。
 
 ```text
 .agents/skills/agno-architecture/SKILL.md
 .agents/skills/agno-entry-development/SKILL.md
 .agents/skills/agno-frontend-design/SKILL.md
+.agents/skills/agno-selfcheck/SKILL.md
 ```
 
 ### 2. 打开项目并核对技能
 
 1. 在 Codex 桌面端选择上一步的项目根目录。已有该路径的项目时直接复用，在项目内新建会话。使用 Codex CLI 时从该目录启动 `codex`。
-2. 在桌面端的技能列表中搜索 `Agno`。CLI 可输入 `/skills` 或 `$`。逐项核对[三个技能](../README.md#开发助手技能)的名称或显示名，分别为「Agno 需求分析与架构选型」「Agno 入口开发与联调」「Agno 前端选型与视觉规范」。
+2. 在桌面端的技能列表中搜索 `Agno`。CLI 可输入 `/skills` 或 `$`。逐项核对[四个技能](../README.md#开发助手技能)的名称或显示名，分别为「Agno 需求分析与架构选型」「Agno 入口开发与联调」「Agno 前端选型与视觉规范」「Agno 开发自检与评测」。
 3. 如果缺项，检查解压或迁出时是否保留了隐藏目录 `.agents/`，确认技能已启用，再从项目根目录新建会话。若有同名技能，核对来源为本项目的 `.agents/skills/`，无需复制到个人目录。
 
-**未建库时请从根目录打开。** 直接打开 `backend/` 或 `frontend/` 可能只加载子目录规范，遗漏根目录的[确认规则](../AGENTS.md#先分析需求再确认方案)和三个开发技能。参见 Codex 的[技能查找范围](https://developers.openai.com/codex/skills/)和[项目指令加载规则](https://developers.openai.com/codex/guides/agents-md/)。
+**未建库时请从根目录打开。** 直接打开 `backend/` 或 `frontend/` 可能只加载子目录规范，遗漏根目录的[确认规则](../AGENTS.md#先分析需求再确认方案)和四个开发技能。参见 Codex 的[技能查找范围](https://developers.openai.com/codex/skills/)和[项目指令加载规则](https://developers.openai.com/codex/guides/agents-md/)。
 
 ## 先确认架构
 

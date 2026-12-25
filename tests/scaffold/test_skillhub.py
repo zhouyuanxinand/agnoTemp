@@ -1,0 +1,359 @@
+"""Offline consumer CI with a disposable, independent local Git origin."""
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from skillhub.contract import LIMIT, catalog, digest, encode, parse, validate
+from skillhub.source import selection
+from tests.scaffold.skillhub_baseline import CTX, DEV, clean, destination, tools
+from tests.scaffold.test_delivery import local_env
+
+
+def command(root, *args, fail="", prefix=None):
+    result = subprocess.run(
+        [sys.executable, *(prefix or ["-m", "skillhub"]), *args],
+        cwd=root,
+        env=local_env(),
+        text=True,
+        capture_output=True,
+        timeout=60,
+    )
+    output = result.stdout + result.stderr
+    if (result.returncode != 0) != bool(fail) or fail not in output:
+        raise AssertionError((args, result.returncode, output))
+    return output
+
+
+def git(root, *args):
+    return subprocess.check_output(
+        ["git", "-c", "user.name=Local", "-c", "user.email=local@localhost", *args],
+        cwd=root,
+        text=True,
+        timeout=30,
+    ).strip()
+
+
+def save(root, *paths):
+    git(root, "add", *paths)
+    git(root, "commit", "-qm", "local synthetic revision")
+    return git(root, "rev-parse", "HEAD")
+
+
+def select(root, ids):
+    (root / "skills.yaml").write_bytes(encode({"source": "../agnoTempSkills", "skills": ids}))
+
+
+def sample(sid, description="Offline probe only"):
+    kind, name = sid.split("/")
+    manifest = dict(
+        schema_version=1,
+        skill_id=sid,
+        kind=kind,
+        owner="sample",
+        tags=["demo"],
+        version="2.0.0",
+        requires=dict(
+            host="agno-starter",
+            capabilities=(
+                ["offline-selfcheck"] if sid == DEV else ["paged-context", "history-recall"]
+            ),
+            host_contract="1",
+            tool_contract="1",
+        ),
+        tools=[] if sid == DEV else ["read_result_page", "recall_history"],
+        data_class="synthetic",
+        evals="evals/cases.json",
+    )
+    return {
+        "manifest.yaml": json.dumps(manifest),
+        "SKILL.md": f"---\nname: {name}\ndescription: {description}\n---\n\nRead only.",
+        "evals/cases.json": json.dumps(
+            [dict(select=b, input=str(b), expect="decision") for b in (True, False)]
+        ),
+    }
+
+
+def commit_source(repo, packages):
+    for sid, files in packages.items():
+        for path, value in files.items():
+            target = repo / "skills" / sid / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(value)
+    (repo / "catalog.json").write_bytes(encode(catalog(packages)) + b"\n")
+    return save(repo, "skills", "catalog.json")
+
+
+class SkillHubTest(unittest.TestCase):
+    def test_agno_description_and_resources(self):
+        from agno.skills import LocalSkills
+
+        cases = parse(Path(__file__).with_name("skillhub_cases.json").read_bytes())
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "task-context"
+            folder.mkdir()
+            for raw, expected in cases["valid"]:
+                with self.subTest(raw=raw):
+                    files = sample(CTX, raw)
+                    (folder / "SKILL.md").write_text(files["SKILL.md"])
+                    loaded = LocalSkills(path=str(folder), validate=True).load()
+                    self.assertEqual(loaded[0].description, expected)
+                    self.assertEqual(validate(CTX, files)["description"], loaded[0].description)
+        for sid in (DEV, CTX):
+            for line in cases["bad_autolinks"]:
+                files = sample(sid)
+                files["SKILL.md"] += "\n\n" + line + "\n"
+                with (
+                    self.subTest(sid=sid, line=line),
+                    self.assertRaisesRegex(ValueError, "URI autolink"),
+                ):
+                    validate(sid, files)
+            for line in cases["literal_text"]:
+                files = sample(sid)
+                files["SKILL.md"] += "\n\n" + line + "\n"
+                with self.subTest(sid=sid, literal=line):
+                    validate(sid, files)
+            for raw in cases["invalid"]:
+                with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "description"):
+                    validate(sid, sample(sid, raw))
+            for target in cases["bad_links"]:
+                files = sample(sid)
+                files["SKILL.md"] += f"\n[资料]({target})"
+                with (
+                    self.subTest(target=target),
+                    self.assertRaisesRegex(ValueError, "invalid link"),
+                ):
+                    validate(sid, files)
+        files = sample(CTX)
+        files["SKILL.md"] += "\n[资料](references/guide.md)"
+        files["references/guide.md"] = "synthetic"
+        with self.assertRaisesRegex(ValueError, "runtime"):
+            validate(CTX, files)
+
+    def test_autolink_rejection_preserves_installation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            repo = parent / "agnoTempSkills"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            root = clean(parent / "demo")
+            select(root, [DEV, CTX])
+            packages = {sid: sample(sid) for sid in (DEV, CTX)}
+            packages[DEV]["SKILL.md"] += "\n[资料](references/guide.md)\n"
+            packages[DEV]["references/guide.md"] = "valid text"
+            first = commit_source(repo, packages)
+            command(root, "lock", "--ref", first)
+            command(root, "sync", "--frozen")
+
+            def snapshot():
+                paths = [root / name for name in ("skills.yaml", "skills.lock", "skills.snapshot")]
+                for folder in (".agents/skills", "backend/app/skills"):
+                    paths.extend((root / folder).rglob("*"))
+                return {
+                    path.relative_to(root): (
+                        path.stat().st_mtime_ns,
+                        path.read_bytes() if path.is_file() else None,
+                    )
+                    for path in paths
+                }
+
+            before = snapshot()
+            for sid in (DEV, CTX):
+                with self.subTest(sid=sid):
+                    # Construct a consistent index without invoking the source validator on bad data.
+                    git(repo, "restore", "--source", first, "--", "skills")
+                    changed = dict(packages[sid])
+                    changed["SKILL.md"] += "\n<https://example.invalid/>\n"
+                    changed["manifest.yaml"] = changed["manifest.yaml"].replace("2.0.0", "2.0.1")
+                    for name in ("SKILL.md", "manifest.yaml"):
+                        (repo / "skills" / sid / name).write_text(changed[name])
+                    rows = catalog(packages)
+                    row = next(r for r in rows if r["skill_id"] == sid)
+                    row.update(version="2.0.1", artifact_sha256=digest(encode(changed)))
+                    (repo / "catalog.json").write_bytes(encode(rows) + b"\n")
+                    bad = save(repo, "skills", "catalog.json")
+                    for args in (("lock",), ("update", sid)):
+                        output = command(root, *args, "--ref", bad, fail="URI autolink")
+                        self.assertIn(sid, output)
+                        self.assertEqual(snapshot(), before)
+                    command(root, "check")
+
+    def test_development_resources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            repo = parent / "agnoTempSkills"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            root = clean(parent / "demo")
+            git(root, "init", "-q")
+            select(root, [DEV])
+            files = sample(DEV, '"取证: 材料 #1"')
+            docs = {
+                "references/guide.md": "first",
+                "references/notes.txt": "notes",
+                "assets/table.txt": "A",
+                "assets/report.md": "report",
+            }
+            for name, text in docs.items():
+                files["SKILL.md"] += f"\n[资料]({name})"
+                files[name] = text
+            first = commit_source(repo, {DEV: files})
+            command(root, "lock", "--ref", first)
+            base = save(root, "skills.yaml", "skills.lock")
+            command(root, "sync", "--frozen")
+            command(root, "check")
+            installed = destination(root, DEV)
+
+            def read_links():
+                import re
+
+                doc = installed / "SKILL.md"
+                self.assertFalse((installed / "manifest.yaml").exists())
+                self.assertFalse((installed / "evals").exists())
+                return {
+                    n: (doc.parent / n).read_text()
+                    for n in re.findall(r"\]\(([^)]+)\)", doc.read_text())
+                }
+
+            self.assertEqual(read_links(), docs)
+            self.assertFalse(destination(root, CTX).exists())
+            tools(root)
+            guide = installed / "references/guide.md"
+            guide.unlink()
+            command(root, "check", fail="conflict")
+            guide.write_text("edited")
+            command(root, "sync", "--frozen", fail="conflict")
+            self.assertEqual(guide.read_text(), "edited")
+            guide.unlink()
+            guide.symlink_to(root / "skills.yaml")
+            command(root, "check", fail="symlink")
+            guide.unlink()
+            guide.write_text("first")
+            lock = (root / "skills.lock").read_bytes()
+            sha = parse(lock)["packages"][0]["artifact_sha256"]
+            cached = next((root / ".skillhub/cache").rglob(sha))
+            payload = cached.read_bytes()
+            cached.write_bytes(encode({**parse(payload), "references/guide.md": "tampered"}))
+            command(root, "sync", "--frozen", "--offline", fail="digest mismatch")
+            self.assertEqual(read_links(), docs)
+            self.assertEqual((root / "skills.lock").read_bytes(), lock)
+            cached.write_bytes(payload)
+            shutil.rmtree(installed)
+            repo.rename(parent / "away")
+            command(root, "sync", "--frozen", "--offline")
+            self.assertEqual(read_links(), docs)
+            (parent / "away").rename(repo)
+            files["manifest.yaml"] = files["manifest.yaml"].replace("2.0.0", "2.0.1")
+            files["references/guide.md"] = "second"
+            second = commit_source(repo, {DEV: files})
+            command(root, "update", DEV, "--ref", second)
+            command(root, "sync", "--frozen")
+            self.assertEqual(read_links(), {**docs, "references/guide.md": "second"})
+            command(root, "rollback", "--offline", "--ref", base)
+            self.assertEqual(read_links(), docs)
+            self.assertEqual((root / "skills.lock").read_bytes(), lock)
+            select(root, [])
+            command(root, "lock", "--ref", first)
+            guide.write_text("manual")
+            command(root, "sync", "--frozen", fail="conflict")
+            self.assertEqual(guide.read_text(), "manual")
+            guide.write_text("first")
+            command(root, "sync", "--frozen")
+            self.assertFalse(installed.exists())
+
+    def test_template(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            from tests.scaffold.test_template import copy_template
+
+            copy_template(str(root))
+            self.assertFalse((root / ".skillhub").exists())
+            command(root, "check")
+            hand = root / "backend/app/skills/handwritten"
+            hand.mkdir()
+            (hand / "SKILL.md").write_text("manual")
+            command(root, prefix=["-m", "skillhub.image"])
+            self.assertFalse((root / "selected/app/skills/handwritten").exists())
+            self.assertTrue((hand / "SKILL.md").exists())
+            lock = root / "skills.lock"
+            altered = parse(lock.read_bytes())
+            altered["packages"][0]["artifact_sha256"] = "0" * 64
+            lock.write_bytes(encode(altered))
+            command(root, "check", fail="installation drift")
+            command(root, prefix=["-m", "skillhub.image"], fail="stale installation")
+
+    def test_rejects_invalid_paths_and_metadata(self):
+        for path in (
+            "../bad",
+            "references/../../escape",
+            "scripts/run.sh",
+            "SKILL.py",
+            "assets/private.key",
+        ):
+            with self.assertRaises(ValueError):
+                validate(CTX, {path: "text"})
+        with self.assertRaisesRegex(ValueError, "limit"):
+            validate(CTX, {"SKILL.md": "a" * (LIMIT + 1)})
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            parse('{"skills":[],"skills":[]}')
+        with self.assertRaisesRegex(ValueError, "source"):
+            selection(encode({"source": "elsewhere", "skills": [CTX]}))
+
+    def test_cycle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            root = clean(parent / "demo")
+            repo = parent / "agnoTempSkills"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            packages = {sid: sample(sid) for sid in (DEV, CTX)}
+            first = commit_source(repo, packages)
+            select(root, [CTX, DEV])
+            lock = root / "skills.lock"
+            lock.unlink()
+            command(root, "sync", "--frozen", fail="missing skills.lock")
+            command(root, "lock", "--ref", "HEAD", fail="full 40")
+            command(root, "lock", "--ref", first)
+            (root / "skills.snapshot").unlink()
+            manual = destination(root, CTX)
+            manual.mkdir()
+            (manual / "SKILL.md").write_text("handwritten")
+            command(root, "sync", "--frozen", fail="unmanaged")
+            self.assertFalse(destination(root, DEV).exists())
+            self.assertEqual((manual / "SKILL.md").read_text(), "handwritten")
+            manual.rename(root / "manual-backup")
+            command(root, "sync", "--frozen")
+            old = lock.read_bytes()
+            packages[CTX]["SKILL.md"] += " modified"
+            mutated = commit_source(repo, packages)
+            command(root, "lock", "--ref", mutated, fail="bump version")
+            for files in packages.values():
+                files["manifest.yaml"] = files["manifest.yaml"].replace("2.0.0", "2.0.1")
+            second = commit_source(repo, packages)
+            output = command(root, "update", CTX, "--ref", second, fail="related changes")
+            self.assertIn(DEV, output)
+            self.assertEqual(lock.read_bytes(), old)
+            command(root, "update", CTX, "--ref", second, "--include-related")
+            command(root, "sync", "--frozen")
+            select(root, [DEV])
+            command(root, "lock", "--ref", second)
+            path = destination(root, CTX)
+            (path / "SKILL.md").write_text("hand edited")
+            command(root, "sync", "--frozen", fail="conflict")
+            self.assertEqual((path / "SKILL.md").read_text(), "hand edited")
+            (path / "SKILL.md").write_text(packages[CTX]["SKILL.md"])
+            command(root, "sync", "--frozen")
+            self.assertFalse(path.exists())
+            destination(root, DEV).rename(root / "preserve")
+            destination(root, DEV).symlink_to(root / "preserve")
+            command(root, "sync", "--frozen", fail="symlink")
+            self.assertTrue((root / "preserve/SKILL.md").exists())
+            (repo / "skills" / CTX / "extra").symlink_to("SKILL.md")
+            linked = save(repo, "skills")
+            command(root, "lock", "--ref", linked, fail="links")
+            shutil.rmtree(root / ".skillhub/cache")
+            command(root, "sync", "--frozen", "--offline", fail="cache missing")

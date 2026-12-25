@@ -1,0 +1,8 @@
+{
+  "source": "../agnoTempSkills",
+  "skills": [
+    "development/agno-selfcheck",
+    "runtime/task-context",
+    "runtime/bounded-investigation"
+  ]
+}

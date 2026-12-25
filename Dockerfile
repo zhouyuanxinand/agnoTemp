@@ -4,7 +4,10 @@ COPY scripts/check_boundaries.py ./scripts/check_boundaries.py
 COPY backend/pyproject.toml ./backend/pyproject.toml
 COPY backend/app ./backend/app
 COPY frontend/ ./frontend/
+COPY skills.yaml skills.lock skills.snapshot ./
+COPY skillhub ./skillhub
 RUN python scripts/check_boundaries.py --no-dialog --action docker
+RUN python -m skillhub.image
 
 FROM node:22.22.2-bookworm-slim AS ui-deps
 WORKDIR /ui
@@ -34,7 +37,7 @@ COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && pip check
 
 COPY --from=checked /check/backend/pyproject.toml .
-COPY --from=checked /check/backend/app ./app
+COPY --from=checked /check/selected/app ./app
 COPY --from=ui /ui/dist/ /app/static/home/
 COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
 COPY deploy/entrypoint.sh .

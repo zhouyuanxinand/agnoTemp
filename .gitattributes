@@ -24,9 +24,15 @@ Dockerfile text eol=lf
 backend/app/config/*.local.* export-ignore
 frontend/**/secrets/** export-ignore
 *.md text eol=lf
+# Preserve resource bytes across checkout and source archives.
+.agents/skills/*/references/*.txt -text whitespace=cr-at-eol
+.agents/skills/*/assets/*.txt -text whitespace=cr-at-eol
 backend/app/skills/*/** export-ignore
 backend/app/skills/*/SKILL.md -export-ignore
 uv.lock text eol=lf
+skills.lock text eol=lf
+skills.snapshot text eol=lf
+.skillhub/** export-ignore
 requirements.txt text eol=lf
 
 # Test data may deliberately contain CRLF or mixed line endings.

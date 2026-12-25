@@ -2,6 +2,14 @@
 # 仅放行构建所需文件。放行整个父目录也会带入它的其他子目录。
 !Dockerfile
 !scripts/check_boundaries.py
+!skills.yaml
+!skills.lock
+!skills.snapshot
+!skillhub/__init__.py
+!skillhub/contract.py
+!skillhub/source.py
+!skillhub/install.py
+!skillhub/image.py
 !deploy/entrypoint.sh
 !deploy/nginx.conf
 !backend/requirements.txt

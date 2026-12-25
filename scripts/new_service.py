@@ -18,6 +18,9 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 # 文档和钩子逐个列出，避免把本机资料或个人配置带入新项目。
 FILES = (
+    "skills.yaml",
+    "skills.lock",
+    "skills.snapshot",
     "AGENTS.md",
     "README.md",
     "README.en.md",
@@ -98,15 +101,19 @@ DEVELOPMENT_SKILL_FILES = (
     "*/SKILL.md",
     "*/agents/openai.yaml",
     "*/references/*.md",
+    "*/references/*.txt",
+    "*/assets/*.md",
+    "*/assets/*.txt",
     "*/assets/*.svg",
 )
 # 每个目录分别列出必需的源码类型与可选资源类型。业务资源无需占位文件。
 TREES = {
+    "skillhub": ({".py"}, set()),
     "backend/app": ({".py"}, set()),
     "backend/app/resources": (set(), {".py", ".json", ".yaml", ".yml"}),
     "frontend/src": (UI_CODE, UI_ASSETS),
     "frontend/public": (set(), UI_ASSETS),
-    ".agents/skills": ({".md"}, {".yaml", ".svg"}),
+    ".agents/skills": ({".md"}, {".yaml", ".svg", ".txt"}),
     "backend/tests": ({".py"}, TEST_DATA),
     "frontend/tests": ({".ts", ".tsx"}, TEST_DATA),
     "tests": ({".py"}, TEST_DATA),

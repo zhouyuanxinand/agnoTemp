@@ -39,6 +39,7 @@ def build_structured_agent(
     instructions: str | None = None,
     tools: Sequence[Callable | Function] = (),
     skill_names: Sequence[str] = (),
+    paged_context: bool = False,
     tool_call_limit: int = 8,
 ) -> Agent:
     configure_agno_logging()
@@ -51,6 +52,12 @@ def build_structured_agent(
     if not instructions.strip():
         raise StartupError("ENTRY_PROMPT_INVALID", f"{agent_id} 的提示词不能为空")
     agent_class = ValidatedStreamAgent if streaming else ValidatedAgent
+    compression = None
+    if paged_context:
+        from app.tools.context import PageCompression, read_result_page
+
+        tools = (*tools, read_result_page)
+        compression = PageCompression()
     return agent_class(
         id=agent_id,
         name=name,
@@ -58,6 +65,7 @@ def build_structured_agent(
         instructions=instructions,
         tools=bind_tools(tools, tool_call_limit),
         skills=load_skills(skill_names),
+        compression_manager=compression,
         tool_call_limit=tool_call_limit,
         output_schema=output_schema,
         parse_response=not streaming,

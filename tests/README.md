@@ -18,6 +18,30 @@
 
 检查[资源交付范围](../README.md#资源交付范围)时，运行 `tests.scaffold.test_template`。用例在临时仓库分别验证 `.gitignore` 和 `export-ignore`，后者使用已登记到临时索引的合成文件。独立服务对比生成前后的文件集合，单独核对启动入口、团队钩子和技能文件。Docker 用例由 BuildKit 导出实际可复制的合成文件清单，无需拉取基础镜像。没有 Linux 容器引擎时该用例跳过，交付前应在可用环境补验。
 
+## 开发自检
+
+SkillHub 离线回归在项目根用后端锁定环境运行 `python -m tests check tests.scaffold.test_skillhub`。完整双仓演练要求同级本地来源保留固定提交，依次执行 `python -m tests.scaffold.skillhub_baseline`、`python -m tests.scaffold.skillhub_e2e`。前者计时脚本复制，后者在独立临时项目与隔离缓存中计时冻结同步，均以 tools 自检结束为终点。不得加 `-O`。开发助手需另开会话复核显式、自然语言、无关和相似任务，预设各项目各一次，正例须命中、两类负例均不误选。模拟路由与真实触发单列。
+
+安装后端开发依赖和前端冻结依赖后，在根目录用后端 Python 3.13 执行。使用 uv 时可改用 `uv run --project backend --locked python -m tests selfcheck`。只执行显式列出的探针和入口专属用例。业务工具须先提供隔离的离线实现，local 模型不能阻止自定义工具联网或写入。
+
+```sh
+python -m tests selfcheck
+python -m tests selfcheck --group tools
+```
+
+| 组名 | 验收内容 |
+| --- | --- |
+| models | 本地模型和 Azure、OpenAI 兼容模拟传输，含切换、用量与异常 |
+| inputs | 请求字段校验、实际映射、原生与 JSON 差异、后端入口专属用例 |
+| tools | 工具授权与副作用、共享预算、上下文隔离和旧页压缩 |
+| errors | 超时、取消、并行清理 |
+| outputs | 结构化结果、别名、分片、错误和终态校验 |
+| workbench | 前端契约、AG-UI 与 Workflow 字段差异、流式解析和入口专属用例 |
+| delivery | 复用离线评测器和下载反例，验证 JSON 通过但最终文件不可用时会失败 |
+| project | 在临时源码副本启动免令牌 local 后端，自动选择本机端口并执行接口和组件联调，结束后关闭 |
+
+按[手册](../documents/Agent开发操作手册.md)在临时副本完成 first_line 后，执行 `python -m tests selfcheck --group project --entry first_line`，追加该入口 JSONL 核对。改变其中一条预期后应看到失败用例和退出码 1。空模板不加 --entry，验收空清单和接入引导。参数错误返回 2，检查失败返回 1 并标出失败组，成功返回 0。交付组验证检查机制，实际业务文件与写入仍需按[最终交付验收](#最终交付验收)编写独立断言。自检不自动触发容器、线上推理或发布。
+
 ## 离线评测
 
 在 `tests/evals/<id>.jsonl` 中为指定入口编写独立的合成用例。入口 ID 遵循[共享命名规则](../README.md#agent-id)。每行包含唯一的非敏感用例 `id`、对象型 `input` 和 `expected`。从仓库根执行 `uv run python -m tests eval <id> --port 7777`。只接受免令牌的本机 `local` 服务，严格比较 JSON 对象，区分布尔值和数值。空数据、重复 ID、请求失败或结果不符时返回非零退出码。参见[手册示例](../documents/Agent开发操作手册.md#离线评测示例)。
@@ -101,17 +125,17 @@ uv run python -m tests check tests.scaffold.test_environment
 
 ### 本地复现 GitHub Actions
 
-[Scaffold checks](../.github/workflows/boundaries.yml) 在拉取请求和推送到 `main` 时运行。先检查测试边界、源码包和独立服务中的三个开发技能，再验证空项目、实际注册清单、组合调用、执行限制、工具、日志脱敏、本机追踪和[手册示例](../documents/Agent开发操作手册.md)。技能检查核对文件与元数据，不调用模型。[自动选择和确认流程](../documents/Agent开发操作手册.md#先确认架构)需在 Codex 会话中验证。
+[Scaffold checks](../.github/workflows/boundaries.yml) 在拉取请求和推送到 `main` 时运行。先检查测试边界、源码包和独立服务中的四个开发技能，再验证空项目、实际注册清单、组合调用、执行限制、工具、日志脱敏、本机追踪和[手册示例](../documents/Agent开发操作手册.md)。技能检查核对文件与元数据，不调用模型。[自动选择和确认流程](../documents/Agent开发操作手册.md#先确认架构)需在 Codex 会话中验证。
 
 GitHub、Forgejo 和本机共用 [CI 用例清单](ci.py)。[工作流测试](governance/test_boundaries.py)独立检查关键用例。即使选中整个文件或模块，也会检查指定的 pytest 顶层函数是否存在、unittest 用例是否能加载。前端按文件核对。`ci` 每次只运行指定组，单个文件或用例仍用 `check`、pytest 或 Vitest。下面按工作流顺序列出命令，按变更选择需要的组。
 
 | 组名 | 核对内容 |
 | --- | --- |
 | `governance`、`archive`、`standalone` | 测试隔离与工作流、源码包、独立服务和开发技能 |
-| `platform` | 环境与锁文件、Compose 变量解析、Nginx、协议、迁移、离线评测、构建失败保护与 Docker 归档校验 |
+| `platform` | 自检命令、环境与锁文件、Compose 变量解析、Nginx、协议、迁移、离线评测、构建失败保护与 Docker 归档校验 |
 | `registry` | 注册、路由、输入映射与实际清单 |
 | `protocols` | 空项目、鉴权、结构化输出、AG-UI 与原生流终态 |
-| `runtime` | 配置、OpenAI 兼容和 Azure 模拟传输、组合执行、工具、运行控制与可观测性 |
+| `runtime` | 上下文与共享预算、配置、OpenAI 兼容和 Azure 模拟传输、组合执行、工具、运行控制与可观测性 |
 | `workbench` | 前端组件、请求契约、流式事件和代理 |
 | `current`、`handbook` | 当前入口联调、手册示例测试和构建 |
 
@@ -123,6 +147,7 @@ python -X utf8 -m tests ci governance
 python -X utf8 -m tests ci archive
 python -X utf8 -m tests ci standalone
 python -X utf8 -m tests ci platform
+uv run --project backend --locked python -m tests check tests.scaffold.test_skillhub
 python -X utf8 -m tests ci registry
 python -X utf8 -m tests ci protocols
 python -X utf8 -m tests ci runtime

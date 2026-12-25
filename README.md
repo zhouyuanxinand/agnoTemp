@@ -12,10 +12,11 @@
 
 <!-- service-source:start -->
 
-团队开发优先克隆仓库。克隆后已有 Git 历史，跳过建库步骤。
+首次验证 SkillHub M0 时，在同一个空父目录中完整克隆脚手架和[技能仓库](https://github.com/zhouyuanxinand/agnoTempSkills/tree/feat/skillhub-m0)。两个仓库都选择 `feat/skillhub-m0`，保留完整历史以便恢复旧锁。克隆后跳过建库步骤，按 [SkillHub 本地接入](#skillhub-本地接入)同步和验证。
 
 ```sh
-git clone --branch main https://github.com/zhouyuanxinand/agnoTemp.git
+git clone --branch feat/skillhub-m0 https://github.com/zhouyuanxinand/agnoTemp.git
+git clone --branch feat/skillhub-m0 https://github.com/zhouyuanxinand/agnoTempSkills.git
 cd agnoTemp
 ```
 
@@ -49,7 +50,7 @@ git diff --cached --stat
 
 </details>
 
-使用 Codex 开发时，打开 `git rev-parse --show-toplevel` 输出的项目根目录，新建会话并[核对三个开发技能](#开发助手技能)。
+使用 Codex 开发时，打开 `git rev-parse --show-toplevel` 输出的项目根目录，新建会话并[核对四个开发技能](#开发助手技能)。
 
 ### Docker 快速启动
 
@@ -117,9 +118,9 @@ agnoTemp/
 │   │   ├── agents/      单 Agent 工厂与执行
 │   │   ├── teams/       多 Agent 协作
 │   │   ├── workflows/   步骤与组合编排
-│   │   ├── tools/       显式绑定的工具
+│   │   ├── tools/       显式绑定的工具、按需历史与分页
 │   │   ├── skills/      Agno 运行时只读技能
-│   │   ├── harness/     执行时限、输出校验与运行统计
+│   │   ├── harness/     执行时限、共享预算、输出校验与运行统计
 │   │   ├── api/         HTTP、鉴权、运行控制、AG-UI 与步骤事件
 │   │   ├── models/      本地、Azure、OpenAI 兼容适配与调用统计
 │   │   ├── core/        请求契约、配置读取、日志与本机追踪
@@ -139,6 +140,8 @@ agnoTemp/
 ├── tests/              联调、迁移验收、离线评测、打包与边界检查
 ├── deploy/             Nginx、容器入口及可选的模型配置和追踪库挂载
 ├── scripts/            环境预检、服务生成、边界检查与镜像归档
+├── skillhub/           固定本地 Git 提交的技能校验与同步
+├── skills.yaml         项目选用清单，配套 skills.lock 与 skills.snapshot
 ├── .agents/skills/     Codex 项目技能
 ├── documents/          选型指南、开发手册、日志规范与 Docker 打包准则
 ├── .codex/             Codex 写入前检查
@@ -154,21 +157,54 @@ agnoTemp/
 
 [后端分包](backend/README.md) · [前端分包](frontend/README.md) · [平台测试](tests/README.md)
 
+### SkillHub 本地接入
+
+在 macOS 或 Linux 上，按[获取源码](#获取源码)准备两个同级目录。以下命令从脚手架根目录执行，使用 uv 和 Python 3.13，后端依赖锁定 Agno 2.5.5。CLI 只读取 `../agnoTempSkills` 的本地 Git 对象，不自动联网或跟随分支升级。独立服务需先迁出，再准备同级来源。
+
+模板随附受管副本。[项目锁](skills.lock)固定在 `7c258b5a764ea3ee19fac42951501dcb14b41eda`，首次同步恢复三个 1.0.0 包。技能分支当前的 `task-context` 已升到 1.0.1，保留初始锁可验证不同项目独立升级与回退。若同步显示 `unchanged`，说明已安装的文件与锁一致。
+
+```sh
+uv sync --project backend --locked
+source backend/.venv/bin/activate
+git -C ../agnoTempSkills cat-file -t 7c258b5a764ea3ee19fac42951501dcb14b41eda
+python -m skillhub sync --frozen
+python -m skillhub check
+python -m skillhub list --kind runtime --capability history-recall
+python -m tests selfcheck --group tools
+```
+
+`cat-file` 应显示 `commit`。在同一个终端运行以下命令可检查技能仓索引、预览上下文技能的升级并演练[单包与双项目测试](tests/README.md#开发自检)。预览保留项目锁，演练使用临时副本和独立缓存。示例中的技能仓提交为 `0eecbcb`，两端校验器和共用样例需一致。
+
+```sh
+(cd ../agnoTempSkills && python index.py && python -m unittest discover -s tests)
+python -m skillhub update runtime/task-context --ref 0eecbcb8b0d88c5043be22d85dfca226195930be --dry-run
+python -m tests.scaffold.skillhub_e2e
+```
+
+同步校验来源、完整包、目录索引和宿主契约。离线用 `sync --frozen --offline`，缺包时恢复同级本地源并重新冻结同步。检查安装用 `check`，它核对锁、投影文件、快照及可用接口。入口实际效果另用自检验证。缓存、暂存区和事务日志位于本机 `.skillhub/`，中断后保留该目录，在下一次命令自动恢复。每个目录独立原子切换，多目录靠日志回退，升级期间暂停读取并在完成检查后重启消费者。并发写入会被拒绝。
+
+维护者按 `list` 的用途、排除场景、负责人、示例及工具要求选包。编辑 `skills.yaml`（采用 JSON 兼容的 YAML 子集），执行 `python -m skillhub lock --ref <完整提交>`，审核输出。单项升级先用 `python -m skillhub update runtime/task-context --ref <完整提交> --dry-run`，复核后去掉预览参数，只生成候选锁。连带变化须另加 `--include-related`。删除选项后重新锁定。再同步、检查并提交清单、锁、快照及受管副本，来源和锁变更需非作者复核。保留三项开发规范技能，避免手改副本。发生冲突先备份并核对归属，工具不会接管同名手写目录。
+
+回退执行 `python -m skillhub rollback --ref <本项目此前评审的完整提交>`，可加 `--offline`。该命令恢复旧清单、锁和对应副本，无法撤销业务操作。构建前先完成同步与检查。Docker 中间阶段复核快照及运行期摘要，最终镜像仅复制所选运行期指令，手写目录留在工作区。容器不拉取仓库。
+
+开发技能的 `SKILL.md` 可按相对路径直接引用同包 `references/`、`assets/` 下的单层 Markdown 和纯文本文件。同步保留这些文件并校验摘要，助手按需读取。运行期只安装 `SKILL.md`，不接受独立资料或资料链接。两端按 Agno 2.5.5 使用的 PyYAML 解析描述，含冒号空格、井号注释或类似布尔值的文本须整体加引号，如 `description: "查询: 结果 #1"`。
+
 ### 开发助手技能
 
-项目根目录同时包含 [AGENTS.md](AGENTS.md#按任务读取开发技能)、[`.agents/skills/`](.agents/skills/)、`backend/` 和 `frontend/`。未建库时单独打开前后端子目录，可能缺少根目录规范和技能。请在根目录新建会话，打开技能列表（Codex CLI 可输入 `/skills` 或 `$`），核对以下三项。
+项目根目录同时包含 [AGENTS.md](AGENTS.md#按任务读取开发技能)、[`.agents/skills/`](.agents/skills/)、`backend/` 和 `frontend/`。未建库时单独打开前后端子目录，可能缺少根目录规范和技能。请在根目录新建会话，打开技能列表（Codex CLI 可输入 `/skills` 或 `$`），核对以下四项。
 
 | 技能 | 使用时机 |
 | --- | --- |
 | [agno-architecture](.agents/skills/agno-architecture/SKILL.md) | 分析 PRD，提出方案、验收标准和成本风险，等待用户确认 |
 | [agno-entry-development](.agents/skills/agno-entry-development/SKILL.md) | 确认后接入 Agent、Team 或 Workflow，联调并验证最终效果 |
 | [agno-frontend-design](.agents/skills/agno-frontend-design/SKILL.md) | 确认后设计 React 与 Ant Design 6 页面，按契约展示运行与交付状态 |
+| [agno-selfcheck](.agents/skills/agno-selfcheck/SKILL.md) | 选择[离线自检组](tests/README.md#开发自检)，验证协议、工具与最终交付 |
 
 首次练习在临时副本中核对[技能识别](documents/Agent开发操作手册.md#验证-codex-项目技能)，再直接提交 PRD，省略技能名。按[选型确认](documents/Agent开发操作手册.md#先确认架构)检查实际读取记录。只补充需求时继续分析，用户明确确认后再按范围开发。
 
 只读阶段无需安装依赖。已备好工具时可用 Python 3.13 执行 `python -B scripts/check_env.py`。确认后完成[环境准备](documents/Agent开发操作手册.md#准备开发环境)和[空项目验证](documents/Agent开发操作手册.md#验证空项目)，再接入首个入口。
 
-服务端另行[绑定运行时技能](documents/Agent开发操作手册.md#按需接入工具与技能)。
+服务端另行[绑定运行时技能](documents/Agent开发操作手册.md#按需接入工具与技能)。可按业务启用[按需上下文](backend/README.md#按需上下文)和[整次运行预算](backend/README.md#整次运行预算)，均默认关闭。`task-context` 与 `bounded-investigation` 可独立选用，权限、隔离和额度由宿主代码执行。
 
 ### 测试隔离和越界确认
 
@@ -278,7 +314,7 @@ ID 以小写字母开头，单词由小写字母或数字组成，用单个下�
 | 位置 | 用途 | Docker 交付方式 |
 | --- | --- | --- |
 | `backend/app/agents/<id>/prompt.md`、`backend/app/teams/<id>/prompt.md` | 项目指令 | 与业务包同路径复制到镜像 |
-| `.agents/skills/` | 开发技能的 `SKILL.md`、`agents/openai.yaml`、`references/*.md` 和 `assets/*.svg` | 不进入构建上下文和运行镜像 |
+| `.agents/skills/` | 开发技能的 `SKILL.md`、`agents/openai.yaml`、`references/` 和 `assets/` 下的 `.md`、`.txt`，自有技能另保留 `assets/*.svg` | 不进入构建上下文和运行镜像 |
 | `backend/app/skills/<技能名>/SKILL.md` | Agno 运行时技能 | 仅交付技能说明 |
 | [backend/app/resources/](backend/README.md) | 非敏感 JSON、YAML 规则和字典 | 保留在 `/app/app/resources/` |
 | [openai.example.yml](backend/app/config/openai.example.yml) | 只随源码提供空密钥样例 | 私有模型配置通过[可选编排](deploy/compose.openai.yaml)只读挂载，镜像内不含配置文件 |

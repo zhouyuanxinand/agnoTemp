@@ -55,11 +55,19 @@ RESOURCES = (
     ),
 )
 
-PROJECT_SKILLS = ("agno-architecture", "agno-entry-development", "agno-frontend-design")
+PROJECT_SKILLS = (
+    "agno-architecture",
+    "agno-entry-development",
+    "agno-frontend-design",
+    "agno-selfcheck",
+)
 DEVELOPMENT_SKILLS = (
     ".agents/skills/authoring/SKILL.md",
     ".agents/skills/authoring/agents/openai.yaml",
     ".agents/skills/authoring/references/layout.md",
+    ".agents/skills/authoring/references/guide.txt",
+    ".agents/skills/authoring/assets/example.md",
+    ".agents/skills/authoring/assets/sample.txt",
     ".agents/skills/authoring/assets/icon.svg",
 )
 
@@ -84,6 +92,7 @@ LOCAL_ONLY = (
     ".agents/skills/authoring/references/.notes.md",
     ".agents/skills/authoring/references/private.local.md",
     ".agents/skills/authoring/references/credentials.md",
+    ".agents/skills/authoring/assets/secrets.txt",
     "documents/archive/notes.md",
     "documents/archive/drafts/outline.txt",
     ".codex/config.toml",
@@ -572,6 +581,14 @@ class TemplateTest(unittest.TestCase):
             # 初始副本与生成器共用来源筛选，关键入口须独立核对。
             for name in (
                 "backend/app/main.py",
+                "backend/app/harness/budget.py",
+                "backend/app/tools/context.py",
+                "backend/app/skills/task-context/SKILL.md",
+                "backend/app/skills/bounded-investigation/SKILL.md",
+                "backend/tests/test_task_context.py",
+                "backend/tests/test_budget.py",
+                "tests/selfcheck.py",
+                "tests/scaffold/test_selfcheck.py",
                 "backend/app/registry.py",
                 "frontend/index.html",
                 "frontend/src/main.tsx",

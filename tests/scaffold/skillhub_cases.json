@@ -1,0 +1,76 @@
+{
+  "valid": [
+    [
+      "普通中文",
+      "普通中文"
+    ],
+    [
+      "C# 说明",
+      "C# 说明"
+    ],
+    [
+      "\"说明: 步骤 # 细节\"",
+      "说明: 步骤 # 细节"
+    ],
+    [
+      "'备注: #1'",
+      "备注: #1"
+    ],
+    [
+      "\"false\"",
+      "false"
+    ],
+    [
+      "'it''s quoted'",
+      "it's quoted"
+    ]
+  ],
+  "invalid": [
+    "说明: 步骤",
+    "说明 # 细节",
+    "\"说明\" # 细节",
+    "false",
+    "on",
+    "42",
+    "null",
+    "2026-01-01",
+    "[说明]",
+    "{}",
+    "''",
+    "\"多\\n行\"",
+    "\"未闭合",
+    "!other 说明",
+    "---",
+    "仅一行\nextra: yes"
+  ],
+  "bad_autolinks": [
+    "<https://example.invalid/>",
+    "正文 <HTTP://example.invalid/?a=1> 结尾",
+    "> <mailto:test@example.invalid>",
+    "<urn:example:item>",
+    "<file:///outside.txt>",
+    "<git+ssh://example.invalid/project>",
+    "**<https://example.invalid/>**"
+  ],
+  "literal_text": [
+    "普通范围 0 < x < 10，参数 <技能名>。",
+    "写法 https://example.invalid/ 和 <https: 示例>。",
+    "`<https://example.invalid/>`",
+    "```text\n<https://example.invalid/>\n```",
+    "\\<https://example.invalid/>",
+    "    <https://example.invalid/>"
+  ],
+  "bad_links": [
+    "../outside.md",
+    "references/../file.md",
+    "references/missing.md",
+    "assets/script.py",
+    "/tmp/guide.txt",
+    "manifest.yaml",
+    "evals/cases.json",
+    "agents/openai.yaml",
+    "SKILL.md",
+    "https://example.invalid/x",
+    "references/%2e%2e/guide.md"
+  ]
+}

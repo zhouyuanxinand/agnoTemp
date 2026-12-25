@@ -15,6 +15,7 @@ CHECKS = {
         f"{TEMPLATE}.test_service_setup_survives_edited_heading_and_folding",
     ),
     "platform": (
+        "tests.scaffold.test_selfcheck",
         "tests.evals.test_evaluation",
         "tests.scaffold.test_delivery.DeploymentFailureTest",
         "tests.scaffold.test_environment",
@@ -39,6 +40,8 @@ PYTEST = {
         "tests/test_control.py",
         "tests/test_multipart.py",
         "tests/test_capabilities.py",
+        "tests/test_task_context.py",
+        "tests/test_budget.py",
         "tests/test_observability.py",
         "tests/test_tracing.py",
     ),

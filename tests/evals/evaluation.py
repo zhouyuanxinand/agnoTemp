@@ -17,7 +17,7 @@ from tests.integration.smoke import local_service, same_json
 MAX_CONCURRENCY = 16
 
 
-def _cases(root: Path, entry_id: str) -> list[dict]:
+def load_cases(root: Path, entry_id: str) -> list[dict]:
     rules_path = Path(__file__).resolve().parents[2] / "backend/app/resources/agent_id.json"
     rules = json.loads(rules_path.read_text(encoding="utf-8"))
     if (
@@ -87,7 +87,7 @@ def evaluate(
     """每条用例只执行一次。启用并发前须确保用例和交付检查互相独立。"""
     if not 1 <= concurrency <= MAX_CONCURRENCY or not 1 <= run_timeout <= 3600:
         raise ValueError("评测并发数或等待时限超出范围")
-    cases = _cases(root, entry_id)
+    cases = load_cases(root, entry_id)
     request, entries, _ = local_service(port, run_timeout=run_timeout)
     if entry_id not in entries:
         raise RuntimeError(f"未注册入口 {entry_id}")

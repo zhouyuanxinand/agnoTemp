@@ -24,7 +24,9 @@ Each component has its own tool call limit. Use `component_id` and `tool_name` i
 
 ## Development
 
-Codex discovers the three [development skills](README.md#开发助手技能) in `.agents/skills/`. To check automatic selection, submit a PRD without naming a skill in a fresh session. Check which instructions were read and confirm that implementation waits for your approval. Follow the [walkthrough](documents/Agent开发操作手册.md#先确认架构) to verify backend, frontend and combined tasks. These skills ship with the source and stay outside the Docker build. Agno loads runtime skills from [backend/app/skills/](backend/app/skills/) only when explicitly bound.
+Codex discovers the four [development skills](README.md#开发助手技能) in `.agents/skills/`. To check automatic selection, submit a PRD without naming a skill in a fresh session. Check which instructions were read and confirm that implementation waits for your approval. Follow the [walkthrough](documents/Agent开发操作手册.md#先确认架构) to verify backend, frontend and combined tasks. These skills ship with the source and stay outside the Docker build. Agno loads runtime skills from [backend/app/skills/](backend/app/skills/) only when explicitly bound.
+
+Run `python -m tests selfcheck` from the repository root with the backend dependencies and pnpm installed. [Offline checks](tests/README.md#开发自检) include simulated provider switches, tool behavior and local integration. [Shared run limits](backend/README.md#整次运行预算) and [scoped history and paging](backend/README.md#按需上下文) are opt-in.
 
 For new requirements, compare the [execution options](documents/需求分析与架构选型指南.md) and agree on the design with the user before making changes. Publish top-level entries in [the registry](backend/app/registry.py). The workbench reads `GET /api/v1/catalog` and renders structured JSON without a custom UI. Agents and Teams use AG-UI. Workflows stream step events. See the [composition examples](documents/Agent开发操作手册.md#直接开发-team-或-workflow).
 
