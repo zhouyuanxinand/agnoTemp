@@ -1,6 +1,6 @@
 """从指定 Git 对象独立取包，不能从待验锁或本机快照反推来源。"""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from skillhub.contract import LIMIT, catalog, digest, encode, require
 from skillhub.source import commit, git, make_lock, validate_lock
@@ -14,6 +14,14 @@ class Package:
     projection: dict
     version: str
     artifact: str
+
+
+# 只由真实 Git 读取路径登记，独立保存不可变摘要。即使调用方修改嵌套字典也不能自证。
+_verified: dict[tuple[str, str], str] = {}
+
+
+def _fingerprint(package):
+    return digest(encode(asdict(package)))
 
 
 def source_expectations(repo, ref, ids):
@@ -48,11 +56,20 @@ def source_expectations(repo, ref, ids):
         projected = {k: v for k, v in files.items() if k not in ("manifest.yaml", row["evals"])}
         expected[sid] = Package(ref, rows, files, projected, row["version"], digest(encode(files)))
     require(sorted(expected) == sorted(ids), "source selection")
+    for sid, package in expected.items():
+        _verified[ref, sid] = _fingerprint(package)
     return expected
 
 
 def compare_lock(data, locked, ref, expected):
-    require(expected and all(p.ref == ref for p in expected.values()), "source commit")
+    require(isinstance(expected, dict) and expected, "source missing")
+    for sid, package in expected.items():
+        require(
+            isinstance(package, Package)
+            and package.ref == ref
+            and _verified.get((ref, sid)) == _fingerprint(package),
+            "unverified source package",
+        )
     require(
         isinstance(locked, dict)
         and locked.get("commit") == ref

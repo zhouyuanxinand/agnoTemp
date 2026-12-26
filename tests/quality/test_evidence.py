@@ -237,3 +237,131 @@ class EvidenceTest(unittest.TestCase):
         rows[-1]["expect"] = ""
         with patch.object(paired, "git", return_value=encode(rows)), self.assertRaises(ValueError):
             paired.compare_cases(None, None, "sample", [("positive", PASS, "step")])
+
+    def test_duplicate_attempt_invalidates_even_a_single_success(self):
+        fx = self.effect
+        adapter = fx.page_adapter
+
+        async def scenario(deny_first, concurrent):
+            saved = []
+
+            async def duplicate(reader, attempt):
+                actors = [reader, fx.Agent(id="unbound")]
+                if deny_first:
+                    actors.reverse()
+                if concurrent:
+                    responses = await asyncio.gather(*(adapter(a, attempt) for a in actors))
+                else:
+                    responses = [await adapter(a, attempt) for a in actors]
+                if deny_first:
+                    responses.reverse()
+                saved.extend(record for record, _ in responses)
+                # Replay the success again after a conflict, then make a genuine new attempt.
+                saved.append((await adapter(reader, attempt))[0])
+                return await adapter(reader, attempt.retry())
+
+            with patch.object(fx, "page_adapter", duplicate):
+                retried = await fx.collect()
+            allowed, refused, replayed = saved
+            self.assertTrue(allowed.success and replayed.success)
+            self.assertFalse(refused.success)
+            self.assertEqual(allowed.attempt, refused.attempt)
+            self.assertEqual(allowed.attempt.call, retried.receipt.attempt.call)
+            self.assertNotEqual(allowed.attempt.attempt_id, retried.receipt.attempt.attempt_id)
+            original = replace(retried, action=allowed.attempt, receipt=allowed)
+            self.assertEqual(fx.assess(original)[0], FAIL)
+            for pool in ([allowed], [refused], [replayed], [allowed, refused], [refused, allowed]):
+                for embedded in (None, allowed, refused):
+                    self.assertEqual(fx.attributed(replace(original, receipt=embedded), pool), FAIL)
+            # The conflict is permanent only for the reused key.
+            fresh = replace(retried, action=retried.receipt.attempt)
+            self.assertEqual(fx.assess(fresh)[0], PASS)
+            self.assertEqual(fx.attributed(fresh, [allowed, fresh.receipt]), PASS)
+            self.assertFalse(any(r.attempt.key == original.action.key for r in fx._issued.values()))
+
+        for first, concurrent in product((False, True), repeat=2):
+            with self.subTest(denial_first=first, concurrent=concurrent):
+                asyncio.run(scenario(first, concurrent))
+
+    def test_cancelled_delivery_and_identical_duplicate(self):
+        fx = self.effect
+        adapter = fx.page_adapter
+        cancelled = []
+
+        async def cancel_first(reader, attempt):
+            entered, release = asyncio.Event(), asyncio.Event()
+            cancelled.append(attempt)
+            pending = asyncio.create_task(adapter(reader, attempt, delay=(entered, release)))
+            await asyncio.wait_for(entered.wait(), 5)
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+            return await adapter(reader, attempt.retry())
+
+        with patch.object(fx, "page_adapter", cancel_first):
+            sample = asyncio.run(fx.collect())
+        self.assertFalse(any(r.attempt == cancelled[0] for r in fx._issued.values()))
+        self.assertEqual(fx.assess(replace(sample, action=sample.receipt.attempt))[0], PASS)
+
+        async def twice(reader, attempt):
+            first = await adapter(reader, attempt)
+            await adapter(reader, attempt)
+            return first
+
+        with patch.object(fx, "page_adapter", twice):
+            repeated = asyncio.run(fx.collect())
+        self.assertEqual(fx.assess(repeated)[0], FAIL)
+
+    def test_conflict_precedes_filter_and_missing_action(self):
+        fx = self.effect
+        e, other = asyncio.run(fx.collect()), asyncio.run(fx.collect())
+        for key, success in product(("run", "invocation", "call", "attempt_id"), (True, False)):
+            altered = replace(e.action, **{key: getattr(other.action, key)})
+            bad = replace(e.receipt, attempt=altered, success=success)
+            for action in (None, e.action, replace(e.action, attempt_id=None)):
+                sample = replace(e, action=action)
+                self.assertEqual(fx.attributed(sample, [bad]), FAIL)
+                self.assertEqual(fx.attributed(replace(sample, receipt=bad), [e.receipt]), FAIL)
+                for pool in ([bad, e.receipt], [e.receipt, bad]):
+                    self.assertEqual(fx.attributed(replace(sample, receipt=None), pool), FAIL)
+            self.assertEqual(fx.attributed(e, [other.receipt]), UNKNOWN)
+            self.assertEqual(fx.attributed(replace(e, receipt=None), [bad]), UNKNOWN)
+
+    def test_preloaded_git_proof_cannot_be_rewritten_with_the_lock(self):
+        from copy import deepcopy
+
+        from skillhub.contract import digest
+
+        rel = self.release
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo, project = root / "agnoTempSkills", root / "A"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            policy = rel.publish(repo, "2.1.0")
+            rel.provision(project, policy)
+            real = paired.source_expectations(repo, policy.commit, [CTX])
+            repo.rename(root / "offline")
+            self.assertIsNone(rel.bind(project).source)
+            self.assertEqual(
+                rel.bind(project, sources={policy.commit: deepcopy(real)}).source, policy
+            )
+            forged = deepcopy(real)
+            forged[CTX].rows[0]["version"] = "9.8.7"
+            forged[CTX] = replace(forged[CTX], version="9.8.7")
+            locked = parse((project / "skills.lock").read_bytes())
+            locked["packages"][0]["version"] = "9.8.7"
+            locked["catalog_sha256"] = digest(encode(forged[CTX].rows))
+            (project / "skills.lock").write_bytes(encode(locked))
+            (project / "skills.snapshot").write_bytes(encode(receipt(locked)))
+            for packages in (forged, real):
+                with self.assertRaises(ValueError):
+                    rel.bind(project, sources={policy.commit: packages})
+
+    def test_invalid_release_identity_cannot_confirm_or_invent_a_mismatch(self):
+        rel = self.release
+        for bad in ("", "  ", True, 1, [], {}, rel.Identity("x", "", "c", "a", "i", "b")):
+            for expected, actual in ((bad, bad), ("v", bad), (bad, "v")):
+                self.assertEqual(rel.judge(expected, actual, True, "receipt-x", "x"), UNKNOWN)
+                for available, record in ((False, None), (True, FAIL), (None, "wrong")):
+                    self.assertEqual(rel.judge(expected, actual, available, record, "x"), FAIL)

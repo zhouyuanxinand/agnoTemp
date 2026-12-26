@@ -75,16 +75,29 @@ class Session:
     operation: str
 
 
+def _has_identity(value):
+    # 小型配对样例使用文本版本，真实矩阵只用完整 Identity。
+    if isinstance(value, Identity):
+        return all(isinstance(field, str) and field.strip() for field in vars(value).values())
+    return isinstance(value, str) and bool(value.strip())
+
+
 def judge(expected, actual, available, receipt, operation):
     known = isinstance(operation, str) and bool(operation.strip())
     has_receipt = bool(receipt and receipt != UNKNOWN)
     if available is False or receipt == FAIL:
         return FAIL
-    if expected and actual and expected != actual:
+    if _has_identity(expected) and _has_identity(actual) and expected != actual:
         return FAIL
     if known and has_receipt and receipt != f"receipt-{operation}":
         return FAIL
-    if not expected or not actual or available is not True or not known or not has_receipt:
+    if (
+        not _has_identity(expected)
+        or not _has_identity(actual)
+        or available is not True
+        or not known
+        or not has_receipt
+    ):
         return UNKNOWN
     return PASS
 
@@ -127,14 +140,14 @@ def matrix(report, projects, stage, base, upgrade, history, ledger, sessions, *,
             status = judge(
                 session.expected, actual, observation.get("available"), receipt, session.operation
             )
-            if session.expected and session.expected != pinned:
+            if _has_identity(session.expected) and session.expected != pinned:
                 status = FAIL
             matched = receipt == f"receipt-{session.operation}"
             report.check(
                 status,
                 detail=(
                     f"default={fresh.binding.expected.version} "
-                    f"policy={session.expected.version if session.expected else UNKNOWN} "
+                    f"policy={session.expected.version if isinstance(session.expected, Identity) and _has_identity(session.expected) else UNKNOWN} "
                     f"bound={pinned.version} source={actual.version if actual else UNKNOWN} "
                     f"commit={pinned.commit} artifact_sha256={pinned.artifact} "
                     f"observed_name={observed.name} body_sha256={observed.body} "

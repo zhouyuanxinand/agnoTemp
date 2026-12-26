@@ -182,7 +182,9 @@ class QualityTest(unittest.TestCase):
         self.assertEqual(attributed(retry, [late, failed]), FAIL)
         self.assertEqual(attributed(retry, [fresh, failed]), FAIL)
         other = replace(fresh, attempt=replace(retry.action, invocation="other"))
-        self.assertEqual(attributed(retry, [other]), UNKNOWN)
+        # 只有异次回执时缺证；保留内嵌原件时，同号异文必须优先失败。
+        self.assertEqual(attributed(replace(retry, receipt=None), [other]), UNKNOWN)
+        self.assertEqual(attributed(retry, [other]), FAIL)
         # 同号异文是签发冲突。无关且不同号的回执仍不得影响本次。
         self.assertEqual(attributed(retry, [other, fresh]), FAIL)
         unrelated = asyncio.run(collect()).receipt

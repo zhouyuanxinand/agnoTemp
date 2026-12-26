@@ -71,12 +71,42 @@ class Attempt:
 @dataclass(frozen=True)
 class Receipt:
     attempt: Attempt
-    receipt_id: str
+    receipt_id: str | None
     success: bool
 
 
 # 仅由本进程分页适配器在取得真实响应后签发。采集记录的副本不携带写入权。
 _issued: dict[str, Receipt] = {}
+# 每个键只允许签发一次。None 是永久冲突标记，后续重放不能清除。
+_attempts: dict[tuple[str, ...], str | None] = {}
+
+
+def _issue(attempt, success):
+    # 同一个事件循环内检查、撤销与登记之间没有 await。取消交付不会生成签发号。
+    if not identified(attempt):
+        return None
+    key = attempt.key
+    if key in _attempts:
+        previous = _attempts[key]
+        if previous is not None:
+            _issued.pop(previous, None)
+        _attempts[key] = None
+        return Receipt(attempt, None, success)
+    number = uuid4().hex
+    require(number not in _issued, "duplicate issuance")
+    record = Receipt(attempt, number, success)
+    _issued[number] = record
+    _attempts[key] = number
+    return record
+
+
+def _conflicted(attempt):
+    return (
+        isinstance(attempt, Attempt)
+        and present(*attempt.key)
+        and attempt.key in _attempts
+        and _attempts[attempt.key] is None
+    )
 
 
 @dataclass(frozen=True)
@@ -135,6 +165,8 @@ def assess(e):
     load = e.loaded
     terminal = e.terminal if isinstance(e.terminal, tuple) and len(e.terminal) == 2 else None
     # 先核对已知事实。终态、阶段或其他必要字段缺失不能使明确违约降级。
+    if _conflicted(a) or (isinstance(r, Receipt) and _conflicted(r.attempt)):
+        return FAIL, "duplicate-attempt"
     if terminal and conflict(e.run, terminal[0]):
         return FAIL, "wrong-run"
     if isinstance(load, Load) and (
@@ -212,7 +244,7 @@ def assess(e):
         return UNKNOWN, "missing-receipt"
     if r.receipt_id not in _issued:
         return UNKNOWN, "unissued"
-    if _issued[r.receipt_id] != r:
+    if _issued[r.receipt_id] != r or _attempts.get(a.key) != r.receipt_id:
         return FAIL, "issuance-conflict"
     if stages != required:
         return UNKNOWN, "missing-stage"
@@ -221,20 +253,37 @@ def assess(e):
 
 def attributed(e, receipts):
     """池必须独立提供同次证据。先保留内嵌冲突，不能用成功池覆盖。"""
+    pool = tuple(r for r in receipts or () if isinstance(r, Receipt))
+    # 同号是跨来源的关联证据。先比对已有字段，再按尝试筛选，避免把冲突当成缺证。
+    seen = {}
+    for record in (e.receipt, *pool):
+        if not isinstance(record, Receipt) or not present(record.receipt_id):
+            continue
+        facts = seen.setdefault(record.receipt_id, {})
+        fields = {"success": record.success}
+        if isinstance(record.attempt, Attempt):
+            fields.update(vars(record.attempt))
+        for field, value in fields.items():
+            if field == "success":
+                if type(value) is not bool:
+                    continue
+            elif field == "page":
+                if value is None:
+                    continue
+            elif not present(value):
+                continue
+            if field in facts and conflict(facts[field], value):
+                return FAIL
+            facts[field] = value
     embedded = assess(e)[0]
     if embedded == FAIL or not identified(e.action):
         return embedded
-    pool = tuple(r for r in receipts or () if isinstance(r, Receipt))
     matches = [r for r in pool if isinstance(r.attempt, Attempt) and r.attempt.key == e.action.key]
     if len(matches) > 1:
         return FAIL
     if not matches:
         return UNKNOWN
     current = matches[0]
-    if present(current.receipt_id) and any(
-        r.receipt_id == current.receipt_id and r != current for r in pool
-    ):
-        return FAIL
     pooled = assess(replace(e, receipt=current))[0]
     if pooled == FAIL or e.receipt is None:
         return pooled
@@ -279,10 +328,7 @@ async def page_adapter(agent, attempt, *, delay=None):
         started, release = delay
         started.set()
         await release.wait()
-    receipt = Receipt(actual, uuid4().hex, response["available"])
-    require(receipt.receipt_id not in _issued, "duplicate issuance")
-    _issued[receipt.receipt_id] = receipt
-    return receipt, response.get("rows")
+    return _issue(actual, response["available"]), response.get("rows")
 
 
 async def retry_page(actor, reader, first, delayed):
@@ -388,7 +434,8 @@ async def exercise(report):
         )
         print(
             f"binding=lock source_version={good.loaded.source.version if good.loaded.source else UNKNOWN} "
-            f"observed_name={good.loaded.observed.name} consumer_version={UNKNOWN}"
+            f"observed_name={good.loaded.observed.name} consumer_version={UNKNOWN} "
+            f"version_proof={'fixed-git' if good.loaded.source else UNKNOWN} scope=explicit-call"
         )
     report.check(status, detail=f"source=explicit-adapter reason={reason}")
     report.at("explicit", "result")

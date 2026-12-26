@@ -43,7 +43,7 @@ def effect_cases():
         ),
         ("未提供动作记录", assess(replace(e, action=None, receipt=None))[0], "动作"),
         ("实际加载包摘要与预期不同", assess(replace(e, loaded=altered))[0], "身份"),
-        ("仅找到 S/X", attributed(e, [foreign]), "回执"),
+        ("仅找到 S/X", attributed(replace(e, receipt=None), [foreign]), "回执"),
         ("把 S/X", assess(replace(e, receipt=foreign))[0], "回执"),
         ("确认未生成", business(replace(e, result=False)), "结果核验"),
         ("没有基线读数", fewer_retries(None, (conditions, 1)), "对照"),
