@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.observability import CORRELATION_ID, log_event
-from app.core.tracing import find_trace, flush_content
+from app.core.tracing import check_store_errors, find_trace, flush_content
 
 
 def _require_store(request: Request) -> None:
@@ -33,15 +33,16 @@ def _unavailable(exc: Exception) -> HTTPException:
 def _guarded(endpoint, *, flush: bool):
     # Agno 2.5.5 的异步查询处理器直接调用同步 SQLite/PostgreSQL 接口。
     # 在工作线程内运行整个查询，避免写出批次或慢查询阻塞业务事件循环。
-    def read(*args, **kwargs):
+    async def read(*args, **kwargs):
         if flush:
             flush_content()
-        return asyncio.run(endpoint(*args, **kwargs))
+        with check_store_errors():
+            return await endpoint(*args, **kwargs)
 
     @wraps(endpoint)
     async def call(*args, **kwargs):
         try:
-            return await asyncio.to_thread(read, *args, **kwargs)
+            return await asyncio.to_thread(asyncio.run, read(*args, **kwargs))
         except HTTPException as exc:
             if exc.status_code == 404:
                 exc.headers = {**(exc.headers or {}), "X-Error-Code": "TRACE_NOT_FOUND"}

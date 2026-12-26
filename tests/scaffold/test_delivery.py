@@ -350,6 +350,7 @@ class DeliveryTest(HandbookFiles):
         environment = {
             "AGENT_TRACE_ENABLED": "true",
             "AGENT_CONTENT_TRACE_ENABLED": "true",
+            "AGENT_TRACE_SAMPLE_RATE": "1",
             "AGENT_TRACE_API_KEY": trace_key,
         }
         overlay = json.dumps({"services": {"agent": {"environment": environment}}})

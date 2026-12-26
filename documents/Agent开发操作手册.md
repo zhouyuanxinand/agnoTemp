@@ -456,7 +456,7 @@ FIRST_LINE = AgentSpec(build, LocalFirstLine, LineRequest, "按选项提取首�
 
 再次运行同一测试文件，重启后端，在 `/docs` 查看 `POST /api/first_line` 的请求选项。若添加字段后仍沿用 `TextRequest` 的默认映射，服务会在注册时报告缺少 `to_agent_input()`。映射只处理 JSON 请求。执行器单独将 `biz_id` 交给 Agno 的 `user_id`。
 
-如果要在平台验收中覆盖这个差异，可以在 `frontend/tests/previewCases.ts` 的首条样例中保留 `text`，设置 `fields: { part: 'last' }`，把 `expected` 改为 `{ line: '确定范围' }`，`visible` 和 `absent` 分别改为 `['确定范围']` 和 `['春日计划']`。同时添加 `stream: { expected: { line: '春日计划' }, visible: ['春日计划'], absent: ['确定范围'] }`。在 `tests/integration/smoke.py` 将对应样例改为 `Sample("春日计划\n确定范围", {"line": "确定范围"}, fields={"part": "last"}, stream_expected={"line": "春日计划"})`，重跑[平台验收](#平台验收)。
+如果要在平台验收中覆盖这个差异，可以在 `frontend/tests/previewCases.ts` 的首条样例中保留 `text`，设置 `fields: { part: 'last' }` 和 `traceInput: '确定范围'`，把 `expected` 改为 `{ line: '确定范围' }`，`visible` 和 `absent` 分别改为 `['确定范围']` 和 `['春日计划']`。同时添加 `stream: { expected: { line: '春日计划' }, visible: ['春日计划'], absent: ['确定范围'] }`。在 `tests/integration/smoke.py` 将对应样例改为 `Sample("春日计划\n确定范围", {"line": "确定范围"}, fields={"part": "last"}, stream_expected={"line": "春日计划"})`，重跑[平台验收](#平台验收)。
 
 如需模型同时读取多个字段，可返回 `self.model_dump_json(include={"text", "part"})`，并同步修改提示词和离线解析逻辑。只选取允许发给模型的字段。不要把客户端输入展开为 `arun` 关键字参数。若其他入口也需选择模式，再分别定义它们的输入和验收样例。
 
@@ -897,14 +897,16 @@ uv run --locked python -m app.core.trace_report --profile dev --limit 20 --by-pr
 
 第二条按入口和协议汇总最近 20 次采样运行。在 `stages` 中按组件查看模型、工具和步骤的次数、错误与耗时。先比较 `metered_calls` 与 `model_calls` 判断模型用量是否齐全。手册的本地模型不提供用量，Token 为空是预期行为。缓存读取和推理 Token 已包含在输入和输出中。
 
-要比较同一时段的请求，按[查询说明](日志与可观测性规范.md#本机追踪与查询)添加 `--since` 和 `--until`。空列表时检查 `service.ready` 的追踪开关、环境和采样率，等待批量写入后再查。容器中保留数据库时，按[容器与存储](日志与可观测性规范.md#容器与存储)追加挂载。
+要比较同一时段的请求，按[查询说明](日志与可观测性规范.md#本机追踪与查询)添加 `--since` 和 `--until`。空列表时检查 `service.ready` 的环境、元数据状态 `trace_enabled` 和采样率 `trace_sample_rate`，等待批量写入后再查。容器中保留数据库时，按[容器与存储](日志与可观测性规范.md#容器与存储)追加挂载。
 
 需要检查提示词、模型输出或工具入参时，再启用[内容级追踪](日志与可观测性规范.md#内容级追踪)。以下步骤只使用合成输入。
 
 1. 确认当前项目已注册入口。打开 `backend/app/config/dev.env`，文件不存在时从同目录的 `dev.env.example` 复制。只编辑本机文件。
 2. 设置 `AGENT_TRACE_ENABLED=true`、`AGENT_CONTENT_TRACE_ENABLED=true` 和 `AGENT_TRACE_SAMPLE_RATE=1`。为 `AGENT_TRACE_API_KEY` 单独生成一个随机令牌，至少使用 32 位可打印 ASCII 字符，避开空格。不要复用服务令牌或模型密钥。留空时只允许落库，不开放查询。
-3. 重启后端或重建容器并刷新调试台。提交一次新请求，展开「运行诊断」并选择「查看追踪」，输入查看令牌。核对详情中的请求 ID、调用树和用量。旧的元数据不会补生成正文。也可在「追踪查看」按请求 ID 搜索。
+3. 重启后端或重建容器并刷新调试台。检查 `service.ready` 的 `content_trace_enabled` 与 `trace_backend`。提交新的合成请求，展开「运行诊断」并选择「查看追踪」，输入查看令牌。核对请求 ID、输入输出、模型调用次数及步骤数。工具失败后恢复成功时，调用树仍保留错误。最终状态和总耗时对照 `run.finished`。旧的元数据不会补生成正文。
 4. 查看完毕后点击「锁定追踪」。将 `AGENT_CONTENT_TRACE_ENABLED` 改回 `false` 并重启，即可停止保存新的正文，元数据仍可查询。已保存的 `backend/logs/traces/dev-content.db` 需按[保留期](日志与可观测性规范.md#容器与存储)另行管理。
+
+清单没有 `X-Trace-Viewer: bearer` 时，调试台只显示配置说明。查不到单条记录时先核对采样和请求 ID。若返回 503，查 `tracing.unavailable` 或 `tracing.query_failed`。出现 `tracing.export_failed` 时本批记录可能缺失。直接调用 Python 组件没有 HTTP 请求 ID，可在已开启查看的服务中按追踪 ID 查询[用量](日志与可观测性规范.md#内容级追踪)。
 
 启动失败时查看 `service.start_failed` 的[错误码与排查方向](日志与可观测性规范.md#结果与错误)。收到 HTTP 500 时先用请求 ID 找 `http.request.failed`。如果输入映射在运行前失败，检查 `to_agent_input()`，此时没有 `run.finished` 或运行追踪。
 
@@ -993,7 +995,7 @@ location ^~ /api/files/ {
 
 ## 容器部署
 
-从项目根目录执行。选择未占用的宿主端口和独立 Compose 项目名。以下使用 `18777` 和 `agent-check`。不同工作区同时运行时更换这两个值。先确保开发环境是免令牌的 `dev + local`。
+从项目根目录执行。选择未占用的宿主端口和独立 Compose 项目名。以下使用 `18777` 和 `agent-check`。不同工作区同时运行时更换这两个值。先确保开发环境使用 `dev + local`，业务接口无需令牌。
 
 **PowerShell**
 
@@ -1016,10 +1018,46 @@ uv run python scripts/check_env.py --require-docker
 docker compose -p agent-check config --quiet
 docker compose -p agent-check up --build --wait --wait-timeout 100
 docker compose -p agent-check ps
+```
+
+默认关闭内容追踪，验收终端不设置 `AGENT_TEST_TRACE_KEY`。如果已开放追踪查看，跳过下面这条命令，改用[带临时查看令牌的验收步骤](#开启追踪查看时的部署验收)。
+
+```sh
 uv run python -m tests platform --port 18777 --check-page
 ```
 
 浏览器打开 [部署页面](http://127.0.0.1:18777/home/index.html)。空项目验证接入指引、健康状态和无运行按钮。接入后逐条验证输入、预览、两种协议和流式完成事件。只检查接口与静态资源可用 `smoke --port 18777 --check-page` 替换 `platform --port 18777 --check-page`，这不包含浏览器操作。失败时先看 `docker compose -p agent-check logs --tail 80 agent`，分享前脱敏。
+
+### 开启追踪查看时的部署验收
+
+仅用于已注册入口、使用合成数据的本机服务。按[跟踪一次调用](#跟踪一次调用)在本机 `dev.env` 启用两项采集，设置 `AGENT_TRACE_SAMPLE_RATE=1` 和独立的临时 `AGENT_TRACE_API_KEY`。若在容器启动后修改配置，重新执行 `docker compose -p agent-check up --build --wait --wait-timeout 100`。确认清单响应含 `X-Trace-Viewer: bearer`。
+
+验收进程通过 `AGENT_TEST_TRACE_KEY` 读取同一个临时查看令牌。不要把该变量写入前端配置或提交到仓库。
+
+**PowerShell 7**
+
+```powershell
+$env:AGENT_TEST_TRACE_KEY = Read-Host "临时追踪查看令牌" -MaskInput
+try {
+    uv run python -m tests platform --port 18777 --check-page
+} finally {
+    $env:AGENT_TEST_TRACE_KEY = $null
+}
+```
+
+**Bash**
+
+```bash
+(
+  read -rsp '临时追踪查看令牌 ' AGENT_TEST_TRACE_KEY
+  export AGENT_TEST_TRACE_KEY
+  uv run python -m tests platform --port 18777 --check-page
+)
+```
+
+浏览器会对每个入口首条样例的 JSON 和流式请求分别按请求 ID 打开详情，展开核对输入与输出。若 `to_agent_input()` 改写了正文，在对应的页面样例中用 `traceInput` 写明实际进入组件的文本。验收结束后从本机配置移除临时令牌，按需要关闭内容采集。完整的[手册自动演练](../tests/README.md#手册完整演练)会自行生成一次性令牌。
+
+### 停止验收容器
 
 结束验证后，只停止本次创建的实例，核对容器状态和退出码。
 

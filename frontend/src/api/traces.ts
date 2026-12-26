@@ -70,18 +70,8 @@ export const tracePageSchema = z.object({
 })
 export type TracePage = z.infer<typeof tracePageSchema>
 
-export const traceDetailSchema = z.object({
-  trace_id: traceId,
-  name: z.string(),
-  status,
-  duration: z.string(),
-  start_time: instant,
-  end_time: instant,
-  total_spans: z.number(),
-  error_count: z.number(),
-  input: text,
+export const traceDetailSchema = traceSummarySchema.extend({
   output: text,
-  run_id: z.string().optional(),
   session_id: z.string().optional(),
   tree: z.array(traceNodeSchema),
 })
@@ -123,7 +113,7 @@ export class TraceError extends Error {
 async function request<T>(path: string, token: string, signal: AbortSignal, schema: z.ZodType<T>) {
   const response = await fetch(path, {
     signal, cache: 'no-store', redirect: 'error',
-    headers: token ? { Authorization: 'Bearer ' + token } : {},
+    headers: { Authorization: 'Bearer ' + token },
   })
   const id = response.headers.get('X-Correlation-ID')
   if (response.status === 401) {
@@ -150,17 +140,13 @@ export interface TraceQuery {
   page: number
   limit: number
   status?: 'OK' | 'ERROR'
-  runId?: string
   start?: string
-  end?: string
 }
 
 export async function listTraces(query: TraceQuery, token: string, signal: AbortSignal) {
   const params = new URLSearchParams({ page: String(query.page), limit: String(query.limit) })
   if (query.status) params.set('status', query.status)
-  if (query.runId) params.set('run_id', query.runId)
   if (query.start) params.set('start_time', query.start)
-  if (query.end) params.set('end_time', query.end)
   return request('/traces?' + params, token, signal, tracePageSchema)
 }
 
@@ -174,24 +160,21 @@ export function getTrace(id: string, token: string, signal: AbortSignal) {
   })
 }
 
-export function getTraceUsage(id: string, token: string, signal: AbortSignal) {
-  const params = new URLSearchParams({ trace_id: id })
-  return request('/api/v1/traces/usage?' + params, token, signal, traceUsageSchema)
-    .catch((error: unknown) => {
-      if (error instanceof TraceError && error.kind === 'missing') return undefined
-      throw error
-    })
+// 尚无记录只对应带 TRACE_NOT_FOUND 的 404。未开放和存储故障仍交给页面处理。
+function queryUsage(path: string, token: string, signal: AbortSignal) {
+  return request(path, token, signal, traceUsageSchema).catch((error: unknown) => {
+    if (error instanceof TraceError && error.kind === 'missing') return undefined
+    throw error
+  })
 }
 
-// 追踪已启用但没有这条记录时返回空值，写入有延迟时可稍后重试。
-// 服务未开放追踪查看或存储不可用时抛出对应错误，由页面说明原因。
+export function getTraceUsage(id: string, token: string, signal: AbortSignal) {
+  return queryUsage('/api/v1/traces/usage?' + new URLSearchParams({ trace_id: id }), token, signal)
+}
+
 export function lookupTrace(correlationId: string, token: string, signal: AbortSignal) {
   const params = new URLSearchParams({ correlation_id: correlationId })
-  return request('/api/v1/traces/lookup?' + params, token, signal, traceUsageSchema)
-    .catch((error: unknown) => {
-      if (error instanceof TraceError && error.kind === 'missing') return null
-      throw error
-    })
+  return queryUsage('/api/v1/traces/lookup?' + params, token, signal)
 }
 
 export const traceTypeNames: Record<string, string> = {

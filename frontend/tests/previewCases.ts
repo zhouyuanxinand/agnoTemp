@@ -4,6 +4,8 @@ import type { StreamEvent } from '../src/api/protocol'
 // 首条覆盖调试台的默认示例。通用页面填写完整 JSON，定制组件可指定关键字段。
 export interface ExpectedPreview {
   expected: Record<string, unknown>
+  // 仅当 to_agent_input() 改写提交的正文时，给出实际进入组件的文本。
+  traceInput?: string
   visible: [string, ...string[]]
   absent?: string[]
 }

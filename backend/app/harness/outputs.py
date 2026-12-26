@@ -1,6 +1,7 @@
 """校验公共入口和 Agno 组合调用的最终输出，屏蔽上游错误正文。"""
 
 import json
+from contextlib import aclosing
 from dataclasses import fields
 from functools import cache
 
@@ -158,8 +159,11 @@ class StructuredRun:
         completed = output = None
         run_id = kwargs.get("run_id")
         try:
-            async with observe_run(self, kwargs) as run:
-                async for event in run.events(super().arun, *args, stream_events=True, **kwargs):
+            async with (
+                observe_run(self, kwargs) as run,
+                aclosing(run.events(super().arun, *args, stream_events=True, **kwargs)) as events,
+            ):
+                async for event in events:
                     if nested and isinstance(event, RunOutput | TeamRunOutput):
                         output = self._checked_output(event)
                         continue
@@ -209,20 +213,22 @@ class StructuredStream:
                 # AG-UI 将注册的组件保存在路由闭包中，每次执行单独复制其运行状态。
                 component = self.deep_copy()
                 render = _needs_render(self.output_schema)
-                async for event in run.events(super(StructuredStream, component).arun, **kwargs):
-                    _check_event(self, event, completed)
-                    if event.event == family.run_completed:
-                        completed = event
-                    elif event.event == family.run_started:
-                        yield public_output(event)
-                    elif event.event == family.run_content and event.content is not None:
-                        if not isinstance(event.content, str):
-                            raise RunError(self.id, "OUTPUT_VALIDATION_FAILED")
-                        parts.append(event.content)
-                        if render:
-                            pending = event
-                        else:
+                source = run.events(super(StructuredStream, component).arun, **kwargs)
+                async with aclosing(source):
+                    async for event in source:
+                        _check_event(self, event, completed)
+                        if event.event == family.run_completed:
+                            completed = event
+                        elif event.event == family.run_started:
                             yield public_output(event)
+                        elif event.event == family.run_content and event.content is not None:
+                            if not isinstance(event.content, str):
+                                raise RunError(self.id, "OUTPUT_VALIDATION_FAILED")
+                            parts.append(event.content)
+                            if render:
+                                pending = event
+                            else:
+                                yield public_output(event)
                 if completed is None:
                     raise RunError(self.id, "STREAM_INCOMPLETE")
                 result = public_output(completed)

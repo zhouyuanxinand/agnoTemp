@@ -77,7 +77,6 @@ async function runCase(page: Page, base: string, agent: Entry, sample: PreviewCa
   expect(await input.inputValue()).toBe(draft)
   const output = page.getByRole('region', { name: '运行结果' })
   let httpResult: unknown
-  let requestId: string | undefined
   for (const mode of ['json', 'stream'] as const) {
     // 首条定制样例先直接提交默认值，再通过按钮重新填入，避免 fill 掩盖换行差异。
     if (preset && mode === 'stream') {
@@ -102,7 +101,7 @@ async function runCase(page: Page, base: string, agent: Entry, sample: PreviewCa
     ])
     const label = `${agent.id} · ${mode} · 样例 ${index + 1}`
     expect(response.status(), label).toBe(200)
-    requestId = response.request().headers()['x-correlation-id']
+    const requestId = response.request().headers()['x-correlation-id'] ?? ''
     expect(requestId, label).toMatch(/^[a-zA-Z0-9._-]{1,64}$/)
     expect(response.headers()['x-correlation-id'], label).toBe(requestId)
     const runId = response.request().headers()['x-run-id']
@@ -164,28 +163,38 @@ async function runCase(page: Page, base: string, agent: Entry, sample: PreviewCa
     expect(await info.getByText('心跳次数').count(), label).toBe(mode === 'stream' ? 1 : 0)
     expect(await info.getByRole('button', { name: '复制诊断' }).count(), label).toBe(1)
     expect(await info.innerText(), label).not.toContain(response.request().headers()['x-run-key']!)
+    // 每个入口用首条样例核验两种协议的追踪。未开启查看时只核验流式运行后的提示。
+    if (index === 0 && (traceKey || mode === 'stream')) {
+      await checkTraces(page, requestId, view.traceInput ?? submitted, view.expected)
+    }
     await toggle.click()
     console.info(`${label} · 提交至预览核验 ${previewMs.toFixed(1)} ms`)
   }
-  return requestId
 }
 
 // 从运行诊断打开追踪查看页。服务未开放追踪查看时核对页面说明原因，启用后核对按请求 ID 找到刚才的运行。
-async function checkTraces(page: Page, requestId: string) {
+async function checkTraces(page: Page, requestId: string, input: string, expected: Record<string, unknown>) {
   const output = page.getByRole('region', { name: '运行结果' })
-  await output.getByRole('button', { name: '运行诊断' }).click()
   await output.getByRole('button', { name: '查看追踪' }).click()
   const view = page.getByRole('main', { name: '追踪查看' })
   await view.waitFor()
   const detail = view.getByRole('region', { name: '追踪详情' })
   const head = detail.locator('.trace-head')
   if (traceKey) {
-    await view.getByLabel('追踪查看令牌').fill(traceKey)
-    await view.getByRole('button', { name: '打开追踪' }).click()
-    await head.waitFor(runWait)
+    const key = view.getByLabel('追踪查看令牌')
+    if (await key.isVisible()) {
+      await key.fill(traceKey)
+      await view.getByRole('button', { name: '打开追踪' }).click()
+    }
+    await head.filter({ hasText: requestId }).waitFor(runWait)
     expect(await detail.locator('.trace-ids').innerText(), '追踪详情').toContain(requestId)
     expect(await detail.getByText('本次运行的输入与输出').count(), '追踪详情').toBe(1)
-    console.info('追踪查看页 · 服务已启用追踪，按请求 ID 打开了刚才的运行')
+    const io = detail.locator('details.trace-io')
+    await io.locator('summary').click()
+    const [shownInput, shownOutput] = await io.locator('pre').allInnerTexts()
+    expect(shownInput?.trim(), '追踪输入').toBe(input)
+    expect(JSON.parse(shownOutput ?? ''), '追踪输出').toMatchObject(expected)
+    console.info('追踪查看页 · 已按请求 ID 核对本次运行的输入和输出')
   } else {
     await view.getByText('服务未开放追踪查看').waitFor(runWait)
     expect(await head.count()).toBe(0)
@@ -246,7 +255,6 @@ it.runIf(port)('从部署页面逐个运行入口并核对 HTTP 和流式结果'
       }
     }
     if (viewport) await page.setViewportSize(viewport)
-    let lastRequest: string | undefined
     for (const agent of agents) {
       const cases = casesFor(agent.id)
       const option = page.locator('.agent-switch').getByTitle(agent.id, { exact: true })
@@ -255,9 +263,8 @@ it.runIf(port)('从部署页面逐个运行入口并核对 HTTP 和流式结果'
       const input = page.getByLabel(agent.inputLabel, { exact: true })
       expect(await input.inputValue()).toBe(previewInput(agent.example).draft)
       if (agent.example) expect(cases[0].text, agent.id).toBe(agent.example)
-      for (const [index, sample] of cases.entries()) lastRequest = await runCase(page, base, agent, sample, index)
+      for (const [index, sample] of cases.entries()) await runCase(page, base, agent, sample, index)
     }
-    if (lastRequest) await checkTraces(page, lastRequest)
     expect(errors).toEqual([])
   } finally {
     await browser.close()

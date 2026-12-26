@@ -36,6 +36,7 @@ const summary = {
   trace_id: traceId, name: 'alpha.arun', status: 'OK', duration: '42ms',
   start_time: start, end_time: end, total_spans: 3, error_count: 1, input: 'synthetic-input', run_id: 'run-1',
 }
+const traceOutput = { id: '9007199254740993', flag: 'true', empty: 'null', value: 'ok' }
 const usage = {
   trace_id: traceId, correlation_id: 'trace-01', run_id: 'run-1', entry_id: 'alpha', entry_kind: 'agent',
   input_tokens: 16, output_tokens: 8, model_calls: 2, metered_calls: 2, tool_calls: 1, tool_errors: 1, duration_ms: 42,
@@ -59,7 +60,7 @@ beforeEach(() => {
   request.mockReset().mockImplementation((input, init) => {
     const url = new URL(String(input), 'http://localhost')
     if (url.pathname === '/api/health') return Promise.resolve(Response.json(health))
-    if (url.pathname === '/api/v1/catalog') return Promise.resolve(Response.json([entry]))
+    if (url.pathname === '/api/v1/catalog') return Promise.resolve(Response.json([entry], { headers: { 'X-Trace-Viewer': 'bearer' } }))
     if (url.pathname === '/traces' && !url.search) return Promise.resolve(Response.json([]))
     return Promise.resolve(handle(url.pathname + url.search, init) ?? Response.json({}, { status: 500 }))
   })
@@ -75,7 +76,7 @@ function tracing(options: { list?: number | 'invalid'; usage?: false | 401 | 503
       if (options.list === 'invalid') return Response.json({ data: [{ trace_id: 'private-broken' }], meta: {} })
       return Response.json(page)
     }
-    if (url === '/traces/' + traceId) return Response.json({ ...summary, tree, session_id: 'thread-1' })
+    if (url === '/traces/' + traceId) return Response.json({ ...summary, output: JSON.stringify(traceOutput), tree, session_id: 'thread-1' })
     if (url === '/traces/' + otherId) return Response.json({ ...summary, trace_id: otherId, name: 'beta.arun', status: 'ERROR', tree: [] })
     if (url === '/api/v1/traces/usage?trace_id=' + traceId) {
       if (options.usage === false) return Response.json({}, { status: 404, headers: { 'X-Error-Code': 'TRACE_NOT_FOUND' } })
@@ -101,6 +102,11 @@ async function setup() {
 
 async function openTraces(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByText('追踪查看'))
+  const key = screen.queryByLabelText('追踪查看令牌')
+  if (key) {
+    fireEvent.change(key, { target: { value: 'viewer-key' } })
+    await user.click(screen.getByRole('button', { name: '打开追踪' }))
+  }
   return screen.getByRole('main', { name: '追踪查看' })
 }
 
@@ -167,6 +173,8 @@ describe('追踪查看页', () => {
     expect(model.textContent).toContain('"role": "assistant"')
     await user.click(within(detail).getByText('本次运行的输入与输出'))
     expect(within(detail).getByText('synthetic-input')).toBeTruthy()
+    expect(JSON.parse(within(detail).getByText(/900719925474099/).textContent!)).toStrictEqual(traceOutput)
+    expect(detail.textContent).toContain('运行成功，1 个环节出错')
     // 用量读取失败时仍然展示调用过程。
     expect(within(detail).queryByText('这条追踪没有并入用量记录')).toBeNull()
   })
@@ -227,6 +235,8 @@ describe('追踪查看页', () => {
   })
 
   it('未启用、存储不可用和数据不符合约定时给出固定提示', async () => {
+    request.mockImplementationOnce(async () => Response.json(health))
+    request.mockImplementationOnce(async () => Response.json([entry]))
     tracing({ list: 404 })
     let user = await setup()
     let view = await openTraces(user)
@@ -238,6 +248,8 @@ describe('追踪查看页', () => {
     expect(view.textContent).toContain('保存输入和输出')
     expect(view.textContent).toContain('backend/app/config/dev.env')
     expect(view.textContent).toContain('dev.env.example')
+    expect(urls().some((url) => url.includes('/traces'))).toBe(false)
+    expect(within(view).queryByRole('searchbox')).toBeNull()
     cleanup()
     request.mockClear()
     tracing({ list: 503 })
@@ -295,7 +307,39 @@ describe('追踪查看页', () => {
     expect(within(view).getByText(/这条追踪没有并入用量记录/)).toBeTruthy()
   })
 
-  it('服务未开放追踪查看时，按请求 ID 查找只由横幅说明原因，不重复弹出提示', async () => {
+  it('旧查询迟到时保留后一次查找或列表点击的选择', async () => {
+    tracing()
+    const respond = handle
+    let release: () => void
+    let signal: AbortSignal | undefined
+    serve((url, init) => {
+      if (!url.endsWith('correlation_id=slow')) return respond(url, init)
+      signal = init?.signal ?? undefined
+      return new Promise(resolve => { release = () => resolve(Response.json({ ...usage, trace_id: otherId })) })
+    })
+    const user = await setup()
+    const view = await openTraces(user)
+    const search = within(view).getByRole('searchbox')
+    const detail = within(view).getByRole('region', { name: '追踪详情' })
+    for (const action of ['search', 'select']) {
+      await user.clear(search)
+      await user.type(search, 'slow{Enter}')
+      expect(signal?.aborted).toBe(false)
+      if (action === 'search') {
+        await user.clear(search)
+        await user.type(search, 'trace-01{Enter}')
+      } else {
+        await user.click(within(view).getByRole('button', { name: 'alpha.arun' }))
+      }
+      await within(detail).findByRole('heading', { name: 'alpha.arun' })
+      await act(async () => { release() })
+      expect(signal?.aborted).toBe(true)
+      expect(detail.textContent).toContain('alpha.arun')
+      expect(urls()).not.toContain('/traces/' + otherId)
+    }
+  })
+
+  it('已声明查看能力但查询路由未开放时，按请求 ID 查找只由横幅说明原因', async () => {
     tracing({ list: 404 })
     const user = await setup()
     const view = await openTraces(user)

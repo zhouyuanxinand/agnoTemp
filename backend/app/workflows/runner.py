@@ -1,4 +1,5 @@
 from collections import Counter
+from contextlib import aclosing
 from dataclasses import dataclass
 from itertools import count
 from time import perf_counter
@@ -131,10 +132,13 @@ class ValidatedWorkflow(Workflow):
         finished = Counter()
         sequence = count(1)
         try:
-            async with observe_run(self, kwargs) as run:
+            async with (
+                observe_run(self, kwargs) as run,
+                aclosing(run.events(super().arun, *args, **kwargs)) as events,
+            ):
                 # 内部按 Agno 步骤、父节点与位置配对。循环每次重新编号，原生接口保留 SDK ID。
                 public_steps = run.identity["protocol"] == "events"
-                async for event in run.events(super().arun, *args, **kwargs):
+                async for event in events:
                     run_id = run_id or event.run_id
                     if completed is not None:
                         raise RunError(self.id)
@@ -202,6 +206,9 @@ class ValidatedWorkflow(Workflow):
                             raise RunError(self.id)
                 if completed is None:
                     raise RunError(self.id, "STREAM_INCOMPLETE")
+                # 流式插桩会把 dict 转成 Python 文本。对已采样的公开运行使用校验后的对象。
+                if run.finish_content and isinstance(completed.content, dict):
+                    run.content_output = completed.content
             yield completed
         except Exception:
             yield WorkflowErrorEvent(workflow_id=self.id, run_id=run_id, error=RunError.message)

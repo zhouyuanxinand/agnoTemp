@@ -5,24 +5,23 @@ import inspect
 import json
 import logging
 import re
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import datetime
+from functools import partial
 from time import time_ns
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from agno.db.base import BaseDb
 from agno.tracing import DatabaseSpanExporter
+from agno.tracing.schemas import create_trace_from_spans
 from openinference.instrumentation import suppress_tracing
 from openinference.instrumentation.agno import AgnoInstrumentor
 from opentelemetry import trace as trace_api
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
-from opentelemetry.sdk.trace.export import (
-    BatchSpanProcessor,
-    SpanExportResult,
-    SpanProcessor,
-)
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExportResult
 from opentelemetry.sdk.trace.id_generator import RandomIdGenerator
 from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
 from opentelemetry.trace import (
@@ -37,6 +36,7 @@ from opentelemetry.trace import (
 )
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, scoped_session, sessionmaker
 
 from .config import Settings
 from .observability import (
@@ -47,17 +47,59 @@ from .observability import (
     request_context,
 )
 
+_store_failed = ContextVar("trace_store_failed", default=False)
+
+
+class _TraceSession(Session):
+    # Agno 2.5.5 在退出数据库会话后捕获异常，读返回空值，写返回 None。
+    # 只在本服务独立的追踪库中标记本次操作失败，不保存异常、语句或参数。
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None:
+            _store_failed.set(True)
+        return super().__exit__(exc_type, exc, tb)
+
+
+@contextmanager
+def check_store_errors():
+    token = _store_failed.set(False)
+    try:
+        yield
+    finally:
+        failed = _store_failed.get()
+        _store_failed.reset(token)
+        if failed:
+            raise SQLAlchemyError("追踪存储操作失败") from None
+
 
 class _LocalExporter(DatabaseSpanExporter):
     def __init__(self, db, profile: str):
         super().__init__(db)
+        # 复用 SQLite/PostgreSQL 各自的绑定与事务选项，不改宿主会话或业务数据库。
+        factory = sessionmaker(class_=_TraceSession, **db.Session.session_factory.kw)
+        db.Session = scoped_session(factory)
         self.profile = profile
 
     def export(self, spans):
-        result = super().export(spans)
+        try:
+            with check_store_errors():
+                result = super().export(spans)
+        except SQLAlchemyError:
+            result = SpanExportResult.FAILURE
         if result == SpanExportResult.FAILURE:
             log_event("tracing.export_failed", level=logging.WARNING, environment=self.profile)
         return result
+
+    def _export_sync(self, spans_by_trace):
+        # Agno 默认将任一环节出错视为整次失败。根环节随最终结果最后导出，
+        # 按公开运行的终态更新汇总，保留中间错误和原始环节计数。
+        for spans in spans_by_trace.values():
+            trace = create_trace_from_spans(spans)
+            if trace:
+                root = next((s for s in spans if not s.parent_span_id), None)
+                if root and (outcome := root.attributes.get("outcome")):
+                    trace.status = "OK" if outcome == "success" else "ERROR"
+                self.db.upsert_trace(trace)
+            self.db.create_spans(spans)
 
 
 @asynccontextmanager
@@ -67,7 +109,6 @@ async def trace_store(settings: Settings, *, has_entries: bool):
         return
 
     from agno.db.sqlite import SqliteDb
-    from sqlalchemy.exc import SQLAlchemyError
 
     db = None
     try:
@@ -151,23 +192,36 @@ def record_detail(event: str, fields: dict, *, end: int | None = None) -> None:
     log_event(event, level=level, event_span=child, **fields)
 
 
-class _UsageProcessor(SpanProcessor):
-    """导出前把最外层公开运行的用量并入 Agno 生成的根 Span。"""
-
-    def __init__(self, inner: SpanProcessor):
-        self.inner = inner
-
-    def on_start(self, span, parent_context=None) -> None:
-        self.inner.on_start(span, parent_context)
+class _ContentProcessor(BatchSpanProcessor):
+    """只暂存当前公开运行的根环节，等执行器校验完输出、汇总完步骤再投递。"""
 
     def on_end(self, span: ReadableSpan) -> None:
-        self.inner.on_end(_with_usage(span))
+        from app.harness.execution import active_run
 
-    def shutdown(self) -> None:
-        self.inner.shutdown()
+        stats = active_run.get()
+        run_id = span.attributes.get("agno.run.id")
+        # 流提前关闭时 OpenInference 来不及设置 agno.run.id，归属由当前执行上下文确定。
+        if stats and span.parent is None and run_id in (None, stats.identity["run_id"]):
+            stats.finish_content = partial(self._finish, span)
+            return
+        super().on_end(span)
 
-    def force_flush(self, timeout_millis: int = 30000) -> bool:
-        return self.inner.force_flush(timeout_millis)
+    def _finish(self, span: ReadableSpan, fields: dict, output: dict | None) -> None:
+        context = request_context.get()
+        attributes = dict(span.attributes)
+        metadata = public_fields(fields)
+        if "run_id" not in metadata:
+            attributes.pop("agno.run.id", None)
+            attributes.pop("run_id", None)
+        attributes.update(metadata)
+        if context:
+            attributes["correlation_id"] = context.correlation_id
+            context.run_trace_id = span.get_span_context().trace_id
+        if fields["outcome"] != "success":
+            _record_failure(span, fields)
+        elif output is not None:
+            attributes["output.value"] = json.dumps(output, ensure_ascii=False)
+        super().on_end(_copy(span, attributes))
 
 
 def _copy(span: ReadableSpan, attributes, *, name=None, status=None) -> ReadableSpan:
@@ -186,30 +240,6 @@ def _copy(span: ReadableSpan, attributes, *, name=None, status=None) -> Readable
         start_time=span.start_time,
         end_time=span.end_time,
     )
-
-
-def _with_usage(span: ReadableSpan) -> ReadableSpan:
-    try:
-        # 执行器在调用期间登记最外层运行，避免模块导入互相依赖。
-        from app.harness.execution import active_run
-
-        stats = active_run.get()
-        if (
-            span.parent is not None
-            or stats is None
-            or span.attributes.get("agno.run.id") != stats.identity["run_id"]
-        ):
-            return span
-        context = request_context.get()
-        attributes = public_fields({**stats.identity, **stats.totals()})
-        if context:
-            attributes["correlation_id"] = context.correlation_id
-        # 记住根 Span，运行结束后才能在它下面补记平台判定的结果。
-        stats.content_root = span.get_span_context()
-        return _copy(span, {**dict(span.attributes), **attributes})
-    except Exception:
-        # 用量只是补充信息，任何异常都不能影响追踪记录本身。
-        return span
 
 
 def _secret_values(settings: Settings) -> tuple[str, ...]:
@@ -251,6 +281,9 @@ def _without_secrets(span: ReadableSpan, secrets: tuple[str, ...]) -> ReadableSp
         message = f"{_OUTCOME_REASONS[code]}（{code}）" if code in _OUTCOME_REASONS else "执行失败"
         status = Status(StatusCode.ERROR, clean(message))
     attrs = {clean(key): clean(value) for key, value in span.attributes.items()}
+    for key in ("run_id", "agno.run.id"):
+        if key in attrs and not public_fields({"run_id": attrs[key]}):
+            del attrs[key]
     return _copy(span, attrs, name=clean(span.name), status=status)
 
 
@@ -282,6 +315,7 @@ def flush_content() -> None:
 
 
 _OUTCOME_REASONS = {
+    "WORKFLOW_STEP_FAILED": "工作流步骤失败",
     "OUTPUT_VALIDATION_FAILED": "输出校验未通过",
     "RUN_TIMEOUT": "运行超时",
     "RUN_CANCELLED": "运行已取消",
@@ -317,24 +351,15 @@ def isolated_stream(source):
     return source
 
 
-def record_outcome(stats, fields: dict) -> None:
-    """运行在 Agno 结束之后才判定失败时，在追踪里补一个出错的子环节。
-
-    根 Span 由 Agno 插桩生成，Agent 正常返回后它的状态已是成功。平台的输出校验、超时和
-    取消发生在其后，只有补记这个环节，追踪才会标为出错并说明原因。
-    """
-    if fields.get("outcome") in (None, "success"):
-        return
+def _record_failure(root: ReadableSpan, fields: dict) -> None:
+    """保留 Agno 原始环节状态，另标出平台最终失败的类别。"""
     tracer = _content_tracer()
-    parent = getattr(stats, "content_root", None)
-    if tracer is None or parent is None:
+    if tracer is None:
         return
-    code = fields.get("error_code") or "RUN_FAILED"
-    reason = _OUTCOME_REASONS.get(code, "运行失败")
     try:
         span = tracer.start_span(
             "run.failed",
-            context=set_span_in_context(NonRecordingSpan(parent)),
+            context=set_span_in_context(NonRecordingSpan(root.get_span_context())),
             attributes=public_fields(
                 {
                     key: fields[key]
@@ -343,7 +368,7 @@ def record_outcome(stats, fields: dict) -> None:
                 }
             ),
         )
-        span.set_status(StatusCode.ERROR, f"{reason}（{code}）")
+        span.set_status(StatusCode.ERROR)
         span.end()
     except Exception:
         # 结果说明只是补充信息，不能影响运行本身的收尾。
@@ -482,8 +507,9 @@ async def content_store(settings: Settings, db: BaseDb | None, *, has_entries: b
         id_generator=_ContentIds(),
         shutdown_on_exit=False,
     )
-    batch = BatchSpanProcessor(_StoreExporter(db, settings), schedule_delay_millis=1000)
-    provider.add_span_processor(_UsageProcessor(batch))
+    provider.add_span_processor(
+        _ContentProcessor(_StoreExporter(db, settings), schedule_delay_millis=1000)
+    )
     try:
         instrumentor.instrument(tracer_provider=provider)
         _content = provider
@@ -532,27 +558,27 @@ def find_trace(
         f"SELECT trace_id, attributes, start_time, end_time FROM {table} "
         f"WHERE parent_span_id IS NULL AND {condition} LIMIT 1"
     )
-    # 平台在运行结束后补记的结果环节，带有最终的运行结果和总耗时。
-    outcome_query = text(
-        f"SELECT attributes FROM {table} WHERE trace_id = :trace "
-        "AND parent_span_id IS NOT NULL AND name = 'run.failed' LIMIT 1"
-    )
     with engine.connect() as connection:
         row = connection.execute(query, {"key": key}).first()
-        outcome = (
-            connection.execute(outcome_query, {"trace": row[0]}).first()
-            if row is not None
-            else None
-        )
-    if row is None:
-        return None
-    fields = _attributes(row[1])
+        if row is None:
+            return None
+        fields = _attributes(row[1])
+        # 兼容未在根环节保存终态的历史记录。
+        if "outcome" not in fields:
+            outcome_query = text(
+                f"SELECT attributes FROM {table} WHERE trace_id = :trace "
+                "AND parent_span_id IS NOT NULL AND name = 'run.failed' LIMIT 1"
+            )
+            outcome = connection.execute(outcome_query, {"trace": row[0]}).first()
+            if outcome:
+                fields.update(_attributes(outcome[0]))
     public = public_fields(fields)
+    # 用量接口只在非成功时附加 outcome，正常运行的终态由列表、详情的 status 表达。
+    if public.get("outcome") == "success":
+        del public["outcome"]
     if row[2] and row[3]:
         started, ended = _moment(row[2]), _moment(row[3])
-        public["duration_ms"] = round((ended - started).total_seconds() * 1000, 1)
-    if outcome is not None:
-        public.update(public_fields(_attributes(outcome[0])))
+        public.setdefault("duration_ms", round((ended - started).total_seconds() * 1000, 1))
     # 请求 ID 不在通用白名单里，单独按格式校验后返回，供页面显示和复制。
     identifier = fields.get("correlation_id")
     if isinstance(identifier, str) and CORRELATION_ID.fullmatch(identifier):

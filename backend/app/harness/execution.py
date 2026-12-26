@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections import Counter
+from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -25,7 +26,6 @@ from app.core.tracing import (
     finish_span,
     isolated_stream,
     record_detail,
-    record_outcome,
     start_run,
 )
 
@@ -57,8 +57,8 @@ class RunStats:
     workflow_steps: int = 0
     step_errors: int = 0
     ttft_ms: float | None = None
-    # 内容级追踪中本次运行的根 Span 标识，由追踪模块在根 Span 结束时填写。
-    content_root: object = None
+    finish_content: Callable[[dict, dict | None], None] | None = field(default=None, repr=False)
+    content_output: dict | None = field(default=None, repr=False)
 
     @contextmanager
     def capture(self):
@@ -213,8 +213,7 @@ active_run = ContextVar[RunStats | None]("active_run", default=None)
 class RunError(Exception):
     """对外只给出固定提示，日志使用稳定的失败类别。"""
 
-    # 失败可能来自模型、工具或输出格式，不能一律归因于模型配置。出错环节在追踪查看页或日志中查看。
-    message = "生成失败，请稍后重试。多次失败时在「追踪查看」中查看出错的环节"
+    message = "生成失败，请用请求 ID 查看服务端日志"
 
     def __init__(self, agent_id: str, code: str = "RUN_FAILED"):
         self.agent_id = agent_id
@@ -320,7 +319,12 @@ async def observe_run(component, kwargs):
             **stats.totals(),
         )
         finish_span(span, fields)
-        record_outcome(stats, fields)
+        if stats.finish_content:
+            try:
+                stats.finish_content(fields, stats.content_output)
+            except Exception:
+                # 追踪导出故障不能改写业务结果或跳过终态日志。
+                log_event("tracing.export_failed", level=logging.WARNING)
         log_event(
             "run.finished",
             level=logging.ERROR if outcome in {"error", "timeout"} else logging.INFO,

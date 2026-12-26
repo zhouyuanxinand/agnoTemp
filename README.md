@@ -245,7 +245,7 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 | Workflow | `POST /api/<id>/events` | 与 JSON 接口相同的请求体，返回步骤进度与最终结果 |
 | 可取消的运行 | `POST /{agents\|teams\|workflows}/<id>/runs/<run_id>/cancel` | 需本次运行的控制凭证，202 表示已受理 |
 | 注册后 | `POST /agents/<id>/runs`、`/teams/<id>/runs`、`/workflows/<id>/runs` | Agno 原生表单接口 |
-| 启用查看后 | `GET /traces`、`GET /traces/{trace_id}`、`GET /api/v1/traces/lookup?correlation_id=` | 追踪列表、单次调用树、按请求 ID 查找追踪与用量 |
+| 启用查看后 | `GET /traces`、`GET /traces/{trace_id}`、`GET /trace_session_stats`、`GET /api/v1/traces/lookup`、`GET /api/v1/traces/usage` | [列表、调用树、会话统计及按请求 ID 或追踪 ID 查询用量](documents/日志与可观测性规范.md#内容级追踪) |
 
 空注册表只装配 FastAPI 和平台接口。注册后重启后端即可启用 AgentOS。JSON 的 `text`、原生表单的 `message` 和 AG-UI 的每条用户正文去除首尾空白后均限 1 至 6000 个 Unicode 码点。JSON 还支持可选的 `biz_id`，扩展字段需在请求类中[实现输入映射](documents/Agent开发操作手册.md#扩展-json-请求字段)。
 
@@ -266,6 +266,8 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 注册公开入口后，开发和测试环境默认开启[元数据追踪](documents/日志与可观测性规范.md#本机追踪与查询)，生产环境默认关闭。`AGENT_TRACE_ENABLED` 控制总开关，`AGENT_TRACE_SAMPLE_RATE` 按运行采样，取值 0 到 1，默认 1。总开关关闭、采样率为 0 或未注册入口时不建库。
 
 [内容级追踪](documents/日志与可观测性规范.md#内容级追踪)需要额外设置 `AGENT_CONTENT_TRACE_ENABLED=true`。正文写入 `backend/logs/traces/<环境>-content.db`，可用 `AGENT_TRACE_DB_URL` 改为 PostgreSQL。只有单独设置 `AGENT_TRACE_API_KEY` 才开放网页和接口查询。令牌可查看该库中的全部记录，须限制分发和数据保留期。
+
+在 `service.ready` 核对 `trace_enabled`（元数据）和 `content_trace_enabled`（内容）。按请求 ID 找到 `run.finished` 确认最终结果。调用树保留中间错误，恢复成功的运行仍计为成功。
 
 ## 5. 开发和交付
 
@@ -329,7 +331,7 @@ ID 以小写字母开头，单词由小写字母或数字组成，用单个下�
 | 冒烟判定回归 | 根目录 | `uv run python -m tests check tests.integration.test_smoke` |
 | 历史资源与上传契约 | 根目录 | 用[迁移验收](tests/README.md#迁移验收)记录旧版基线并与新版比较 |
 | 容器冒烟检查 | 根目录 | 启动容器后执行 `uv run python -m tests smoke --check-page` |
-| 部署页面验收 | 根目录 | [准备浏览器](tests/README.md#本机平台验收)并启动容器后执行 `uv run python -m tests platform --check-page`，验证空页面或已接入的每个入口。加 `--screenshots` 保存页面基线 |
+| 部署页面验收 | 根目录 | [准备浏览器](tests/README.md#本机平台验收)并启动容器后执行 `uv run python -m tests platform --check-page`，验证空页面或已接入的每个入口。已开放查看时按[追踪验收](documents/Agent开发操作手册.md#开启追踪查看时的部署验收)提供临时令牌。加 `--screenshots` 保存页面基线 |
 | 离线镜像归档 | 根目录 | 按[打包准则](documents/Docker打包准则.md)构建并核对镜像 ID，成功后只上传 `dist/agno-starter.tar` |
 
 慢任务可给 `smoke`、`platform` 或 `eval` 增加 `--run-timeout 45`，单位为秒。各层的[验收等待时间](tests/README.md#本机平台验收)和服务端执行时限分别设置。评测中断时按用例的 `correlation_id` 查日志，定位慢调用时可查看[本机追踪的阶段汇总](documents/日志与可观测性规范.md#本机追踪与查询)。

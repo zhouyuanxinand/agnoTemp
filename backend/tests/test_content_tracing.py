@@ -13,12 +13,22 @@ import pytest
 import yaml
 from agno.agent import Agent
 from agno.models.response import ModelResponse
+from agno.workflow import Step, StepInput, StepOutput
 from openinference.instrumentation.agno import AgnoInstrumentor
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from probe import ProbeModel, ProbeRequest, ProbeResult, agui, probe_spec, tool_team
+from probe import (
+    ProbeModel,
+    ProbeRequest,
+    ProbeResult,
+    agui,
+    finish,
+    probe_spec,
+    tool_team,
+    workflow,
+)
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
@@ -165,6 +175,7 @@ async def test_content_trace_keeps_tool_io_and_usage(options, monkeypatch, servi
         detail = await view(client, f"/traces/{usage['trace_id']}")
         assert detail.status_code == 200
         tree = detail.json()
+        assert service_logs("run.finished")[0]["outcome"] == "success" and tree["status"] == "OK"
         assert tree["run_id"] == usage["run_id"]
         assert tree["input"] == "synthetic-body" and tree["error_count"] == 1
         nodes = flatten(tree)
@@ -173,7 +184,7 @@ async def test_content_trace_keeps_tool_io_and_usage(options, monkeypatch, servi
         assert nodes[("lookup", "OK")]["type"] == "TOOL"
         delegated = json.loads(nodes[("delegate_task_to_members", "OK")]["input"])
         assert delegated == {"task": "private-task"}
-        listed = await view(client, "/traces", params={"run_id": usage["run_id"]})
+        listed = await view(client, "/traces", params={"run_id": usage["run_id"], "status": "OK"})
         assert [item["trace_id"] for item in listed.json()["data"]] == [usage["trace_id"]]
         by_trace = await view(
             client, "/api/v1/traces/usage", params={"trace_id": usage["trace_id"]}
@@ -295,6 +306,11 @@ async def test_streaming_keeps_instrumentor_when_content_tracing_enabled(
         assert "RUN_FINISHED" in reply.text
         found = await view(client, "/api/v1/traces/lookup", params={"correlation_id": "stream-01"})
         assert found.status_code == 200 and found.json()["entry_id"] == "probe"
+        # AG-UI 回传原标识，追踪与运行日志只保留 UUID。
+        assert '"run"' in reply.text
+        detail = await view(client, "/traces/" + found.json()["trace_id"])
+        assert "run_id" not in detail.json() and "run_id" not in found.json()
+        assert "run_id" not in service_logs("run.finished")[0]
     assert service_logs("tracing.agno_disabled") == []
 
 
@@ -349,6 +365,57 @@ async def test_explicit_content_with_and_without_viewer(options, monkeypatch):
     ):
         found = await view(client, "/api/v1/traces/lookup", params={"correlation_id": "default-01"})
         assert found.status_code == 200 and found.json()["entry_id"] == "probe"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_workflow_final_metrics_match_log_across_protocols(
+    options, monkeypatch, service_logs, fails
+):
+    def complete(step_input: StepInput) -> StepOutput:
+        return StepOutput(success=False, content="failed") if fails else finish(step_input)
+
+    entry = workflow(
+        Step(name="prepare", executor=finish),
+        Step(name="complete", executor=complete, max_retries=0),
+    )
+    async with running(options(), monkeypatch, entry) as (_, client):
+        for path, body in (
+            ("/api/pipe/events", {"json": {"text": "synthetic"}}),
+            ("/api/pipe", {"json": {"text": "synthetic"}}),
+            ("/workflows/pipe/runs", {"data": {"message": "synthetic", "stream": "true"}}),
+            ("/workflows/pipe/runs", {"data": {"message": "synthetic", "stream": "false"}}),
+        ):
+            reply = await client.post(path, **body)
+            cid = reply.headers["X-Correlation-ID"]
+            log = service_logs("run.finished")[-1]
+            assert log["correlation_id"] == cid
+            assert (log["workflow_steps"], log["step_errors"]) == (2, int(fails))
+            found = await view(client, "/api/v1/traces/lookup", params={"correlation_id": cid})
+            assert found.status_code == 200
+            usage = found.json()
+            assert usage.get("outcome", "success") == log["outcome"]
+            for key in ("trace_id", "duration_ms", "workflow_steps", "step_errors"):
+                assert usage[key] == log[key], (path, key)
+            detail = (await view(client, "/traces/" + usage["trace_id"])).json()
+            assert detail["status"] == ("ERROR" if fails else "OK")
+            if fails:
+                assert usage["error_code"] == "WORKFLOW_STEP_FAILED"
+                assert ("run.failed", "ERROR") in flatten(detail)
+            else:
+                assert json.loads(detail["output"]) == {"value": "synthetic"}
+
+
+async def test_direct_call_has_usage_without_request_id(options, monkeypatch, service_logs):
+    settings = options()
+    async with running(settings, monkeypatch, probe_spec()) as (_, client):
+        [entry] = registry.build_registry(settings)
+        await entry.component.arun("synthetic")
+        [trace] = (await view(client, "/traces")).json()["data"]
+        usage = await view(client, "/api/v1/traces/usage", params={"trace_id": trace["trace_id"]})
+        data = usage.json()
+        assert data["protocol"] == "python" and "correlation_id" not in data
+        assert data["model_calls"] == 1
+        assert data["duration_ms"] == service_logs("run.finished")[0]["duration_ms"]
 
 
 async def test_failed_run_is_marked_in_the_trace(options, monkeypatch):
@@ -410,6 +477,23 @@ async def test_local_model_turns_appear_in_the_trace(options, monkeypatch):
             assert "synthetic-result" in answered["output"]
             tool = [node for node in nodes if node["type"] == "TOOL"]
             assert tool and tool[0]["name"] == "fetch" and tool[0]["output"] == "synthetic-result"
+
+
+async def test_content_trace_survives_metadata_failure(
+    options, monkeypatch, tmp_path, service_logs
+):
+    settings = options().model_copy(update={"trace_file": tmp_path})
+    async with running(settings, monkeypatch, probe_spec()) as (_, client):
+        [ready] = service_logs("service.ready")
+        assert not ready["trace_enabled"] and ready["content_trace_enabled"]
+        assert ready["trace_sample_rate"] == 1 and ready["trace_backend"] == "sqlite"
+        reply = await client.post("/api/probe", json={"text": "synthetic"})
+        found = await view(
+            client,
+            "/api/v1/traces/lookup",
+            params={"correlation_id": reply.headers["X-Correlation-ID"]},
+        )
+        assert found.json()["trace_id"] == service_logs("run.finished")[0]["trace_id"]
 
 
 async def test_unavailable_store_keeps_service_online(options, monkeypatch, tmp_path, service_logs):
@@ -510,6 +594,36 @@ async def test_store_errors_are_not_echoed(options, monkeypatch, service_logs):
     warnings = service_logs("tracing.query_failed")
     assert len(warnings) == 4 and all(row["level"] == "WARNING" for row in warnings)
     assert "private-store-detail" not in json.dumps(warnings)
+
+
+async def test_sql_faults_do_not_look_like_empty_traces(options, monkeypatch, service_logs):
+    # 在 Agno 自己的异常处理之下制造故障，覆盖返回空列表、None 和导出成功的情形。
+    blocked = "SELECT"
+
+    def interrupt(conn, cursor, statement, *args):
+        if statement.lstrip().startswith(blocked) and "agno_" in statement:
+            raise OperationalError("private-sql", None, None)
+
+    async with running(options(), monkeypatch, probe_spec()) as (app, client):
+        await client.post("/api/probe", json={"text": "first"})
+        [row] = (await view(client, "/traces")).json()["data"]
+        engine = app.state.trace_store.db_engine
+        event.listen(engine, "before_cursor_execute", interrupt)
+        try:
+            for path in ("/traces", "/traces/" + row["trace_id"], "/trace_session_stats"):
+                reply = await view(client, path)
+                assert reply.status_code == 503
+                assert reply.json() == {"detail": "追踪存储暂时不可用"}
+            blocked = "INSERT"
+            reply = await client.post("/api/probe", json={"text": "second"})
+            assert reply.status_code == 200
+            tracing.flush_content()
+        finally:
+            event.remove(engine, "before_cursor_execute", interrupt)
+        assert (await view(client, "/traces")).json()["data"] == [row]
+    assert len(service_logs("tracing.query_failed")) == 3
+    assert service_logs("tracing.export_failed")
+    assert "private-sql" not in json.dumps(service_logs("tracing.export_failed"))
 
 
 async def test_invalid_stored_time_reports_query_failure(options, monkeypatch, service_logs):

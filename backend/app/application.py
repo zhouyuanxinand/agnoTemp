@@ -80,7 +80,8 @@ def create_app(settings: Settings) -> FastAPI:
                         entry_count=len(registry),
                         port=settings.port,
                         trace_enabled=tracer is not None,
-                        trace_sample_rate=settings.trace_sample_rate if tracer else 0,
+                        content_trace_enabled=store is not None,
+                        trace_sample_rate=settings.trace_sample_rate if tracer or store else 0,
                         trace_backend=(
                             ("postgres" if settings.trace_db_url else "sqlite") if store else None
                         ),

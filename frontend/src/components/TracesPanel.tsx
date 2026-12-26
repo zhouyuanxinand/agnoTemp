@@ -46,12 +46,12 @@ function pick<T extends string>(value: string, allowed: readonly T[]): T {
 
 const readableLimit = 100_000
 
-// 追踪里的输入输出是 JSON 文本，模型消息的正文里往往还嵌套一层 JSON。展开后缩进显示，中文才不会被转义。
+// 只展开对象或数组。长编号、布尔值等字符串必须保留原始类型。
 function readable(text: string | undefined) {
   if (text === undefined) return '（无）'
   if (text.length > readableLimit) return text
   const unwrap = (value: unknown, depth: number): unknown => {
-    if (typeof value === 'string' && depth > 0) {
+    if (typeof value === 'string' && depth > 0 && /^\s*(?:\{|\[)/.test(value)) {
       try {
         return unwrap(JSON.parse(value), depth - 1)
       } catch {
@@ -64,7 +64,8 @@ function readable(text: string | undefined) {
     return value
   }
   try {
-    return JSON.stringify(unwrap(JSON.parse(text), 2), null, 2)
+    const expanded = unwrap(text, 3)
+    return typeof expanded === 'string' ? expanded : JSON.stringify(expanded, null, 2)
   } catch {
     return text
   }
@@ -119,6 +120,7 @@ function Usage({ usage }: { usage?: TraceUsage }) {
     ['推理 Token', tokens(usage?.reasoning_tokens)],
     ['模型调用', has(usage?.model_calls) ? (usage?.metered_calls ?? 0) + ' / ' + usage?.model_calls + ' 轮有用量' : '—'],
     ['工具调用', has(usage?.tool_calls) ? usage?.tool_calls + ' 次' + (usage?.tool_errors ? '，失败 ' + usage.tool_errors : '') : '—'],
+    ...(has(usage?.workflow_steps) ? [['工作流步骤', usage.workflow_steps + ' 步，失败 ' + tokens(usage.step_errors)]] : []),
     ['首 Token', has(usage?.ttft_ms) ? usage?.ttft_ms + ' ms' : '—'],
     ['总耗时', has(usage?.duration_ms) ? usage?.duration_ms + ' ms' : '—'],
   ] as const
@@ -130,8 +132,19 @@ function Usage({ usage }: { usage?: TraceUsage }) {
 }
 
 export function TracesPanel({ requiresKey, ...props }: Props & { requiresKey: boolean }) {
-  // 旧服务或未启用查看时仅匿名查询。服务令牌与追踪查看令牌始终分开。
-  const [token, setToken] = useState<string | null>(requiresKey ? null : '')
+  if (requiresKey) return <TraceAccess {...props} />
+  const { profile } = props
+  return (
+    <main className="frame workspace" hidden={props.hidden} aria-label="追踪查看">
+      <Alert showIcon type="info" title="服务未开放追踪查看"
+        description={`可先用请求 ID 查询服务端日志。内容级追踪会保存输入和输出。如需查看，在 backend/app/config/${profile}.env 中设置 AGENT_TRACE_ENABLED=true、AGENT_CONTENT_TRACE_ENABLED=true 和独立的 AGENT_TRACE_API_KEY。`
+          + ` 确保采样率大于 0，重启服务并刷新入口。没有该文件时，先从同目录的 ${profile}.env.example 复制一份。`} />
+    </main>
+  )
+}
+
+function TraceAccess(props: Props) {
+  const [token, setToken] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [error, setError] = useState<string>()
   const lock = useCallback((reason?: string) => {
@@ -162,7 +175,7 @@ export function TracesPanel({ requiresKey, ...props }: Props & { requiresKey: bo
   )
 }
 
-function TraceBrowser({ token, hidden, profile, lookup, lock }: Props & {
+function TraceBrowser({ token, hidden, lookup, lock }: Props & {
   token: string
   lock: (reason?: string) => void
 }) {
@@ -183,22 +196,16 @@ function TraceBrowser({ token, hidden, profile, lookup, lock }: Props & {
   const [nodeId, setNodeId] = useState<string>()
 
   function explain(error: unknown) {
-    if (error instanceof TraceError && error.kind === 'disabled' && token) return '追踪接口与入口清单不一致，请检查部署和代理配置'
     // 校验失败或网络异常不回显原文，只提示核对服务版本和代理。
     return isTraceError(error) ? error.message : '追踪数据不符合约定，请检查服务版本和代理配置'
-  }
-
-  function timeWindow() {
-    if (range === 'all') return { start: undefined, end: undefined }
-    return { start: new Date(Date.now() - rangeMs[range]).toISOString(), end: undefined }
   }
 
   useEffect(() => {
     const controller = new AbortController()
     setLoading(true)
-    const { start, end } = timeWindow()
-    listTraces({ page, limit, status: status === 'ALL' ? undefined : status, start, end }, token, controller.signal)
-      .then((result) => setList({ page: result }))
+    const start = range === 'all' ? undefined : new Date(Date.now() - rangeMs[range]).toISOString()
+    listTraces({ page, limit, status: status === 'ALL' ? undefined : status, start }, token, controller.signal)
+      .then((result) => { if (!controller.signal.aborted) setList({ page: result }) })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return
         if (error instanceof Unauthorized) lock(error.message)
@@ -216,6 +223,7 @@ function TraceBrowser({ token, hidden, profile, lookup, lock }: Props & {
     setNodeId(undefined)
     getTrace(selected.id, token, controller.signal)
       .then(async (trace) => {
+        if (controller.signal.aborted) return
         try {
           const usage = await getTraceUsage(selected.id, token, controller.signal)
           if (!controller.signal.aborted) setDetail({ trace, usage })
@@ -233,8 +241,13 @@ function TraceBrowser({ token, hidden, profile, lookup, lock }: Props & {
     return () => controller.abort()
   }, [selected, token, lock])
 
-  // 运行诊断和搜索框共用同一套查找与失败处理。
-  const openLookup = useCallback((id: string, signal: AbortSignal) => {
+  // 运行诊断、手动查找和点击列表共用一次选择。迟到的查找不能覆盖用户的新选择。
+  const pending = useRef<AbortController | null>(null)
+  const openLookup = useCallback((id: string) => {
+    pending.current?.abort()
+    if (!id) return
+    pending.current = new AbortController()
+    const { signal } = pending.current
     lookupTrace(id, token, signal)
       .then((found) => {
         if (signal.aborted) return
@@ -252,10 +265,8 @@ function TraceBrowser({ token, hidden, profile, lookup, lock }: Props & {
   }, [token, lock, message])
 
   useEffect(() => {
-    if (!lookup) return
-    const controller = new AbortController()
-    openLookup(lookup.id, controller.signal)
-    return () => controller.abort()
+    if (lookup) openLookup(lookup.id)
+    return () => pending.current?.abort()
   }, [lookup, openLookup])
 
   const rows = useMemo(() => detail.trace && flatten(detail.trace.tree), [detail.trace])
@@ -270,7 +281,7 @@ function TraceBrowser({ token, hidden, profile, lookup, lock }: Props & {
           <h1>追踪查看</h1>
           <p>查看每次运行的调用过程、模型与工具的输入输出，以及 Token 和工具调用统计。</p>
         </div>
-        {token && <Button onClick={() => lock()}>锁定追踪</Button>}
+        <Button onClick={() => lock()}>锁定追踪</Button>
       </div>
       <div className="trace-toolbar">
         <label htmlFor="trace-range">时间范围</label>
@@ -281,18 +292,13 @@ function TraceBrowser({ token, hidden, profile, lookup, lock }: Props & {
           onChange={(value) => { setStatus(pick(value, statusValues)); setPage(1) }} />
         <Input.Search className="trace-search" aria-label="按请求 ID 查找追踪" placeholder="输入请求 ID，打开对应的追踪"
           value={search} allowClear enterButton="查找" onChange={(event) => setSearch(event.target.value)}
-          onSearch={(value) => {
-            const id = value.trim()
-            if (id) openLookup(id, new AbortController().signal)
-          }} />
+          onSearch={(value) => openLookup(value.trim())} />
         <Button icon={<ReloadOutlined aria-hidden="true" />} aria-label="刷新追踪" title="刷新"
           onClick={() => setRevision((value) => value + 1)} />
       </div>
       {list.error ? (
         <Alert showIcon type="error" title={list.error}
-          description={list.error === '服务未开放追踪查看'
-            ? `内容级追踪会保存输入和输出。如需查看，在 backend/app/config/${profile}.env 中设置 AGENT_TRACE_ENABLED=true、AGENT_CONTENT_TRACE_ENABLED=true 和独立的 AGENT_TRACE_API_KEY。确保采样率大于 0，重启服务后使用查看令牌访问。`
-              + ` 没有该文件时，先从同目录的 ${profile}.env.example 复制一份。` : undefined} />
+          description={list.error === '服务未开放追踪查看' ? '追踪接口与入口清单不一致，请检查部署和代理配置' : undefined} />
       ) : (
         <div className="trace-grid">
           <section className="panel trace-list" aria-label="追踪列表">
@@ -303,8 +309,11 @@ function TraceBrowser({ token, hidden, profile, lookup, lock }: Props & {
                 <table className="trace-table">
                   <thead><tr><th>入口运行</th><th>状态</th><th>耗时</th><th>开始时间</th><th>环节</th></tr></thead>
                   <tbody>{list.page.data.map((item: TraceSummary) => (
-                    <tr key={item.trace_id} aria-selected={selected?.id === item.trace_id} onClick={() => setSelected({ id: item.trace_id })}>
-                      <td><button type="button" onClick={() => setSelected({ id: item.trace_id })}>{item.name}</button></td>
+                    <tr key={item.trace_id} aria-selected={selected?.id === item.trace_id} onClick={() => {
+                      pending.current?.abort()
+                      setSelected({ id: item.trace_id })
+                    }}>
+                      <td><button type="button">{item.name}</button></td>
                       <td><Tag color={item.status === 'ERROR' ? 'error' : 'success'}>{traceStatusNames[item.status]}</Tag></td>
                       <td>{item.duration}</td>
                       <td>{when(item.start_time)}</td>
@@ -329,14 +338,16 @@ function TraceBrowser({ token, hidden, profile, lookup, lock }: Props & {
                   <div className="trace-title">
                     <h2>{trace.name}</h2>
                     <Tag color={trace.status === 'ERROR' ? 'error' : 'success'}>{traceStatusNames[trace.status]}</Tag>
-                    <span>{trace.duration}</span>
+                    <span>调用链 {trace.duration}</span>
                     <span>{when(trace.start_time)}</span>
                   </div>
                   <Usage usage={detail.usage} />
                   {detail.usageError
                     ? <Alert showIcon type="warning" title="用量查询失败" description={detail.usageError} />
                     : !detail.usage && <p className="muted">这条追踪没有并入用量记录，只展示调用过程。</p>}
-                  {/* 调用过程全部正常时，输出校验等平台侧的失败只记录在运行结果里。 */}
+                  {trace.status === 'OK' && trace.error_count > 0 && (
+                    <p className="muted" role="status">运行成功，{trace.error_count} 个环节出错。可在调用树中查看详情。</p>
+                  )}
                   {detail.usage?.outcome && detail.usage.outcome !== 'success' && (
                     <p className="trace-outcome" role="status">
                       运行结果：{traceOutcomeNames[detail.usage.outcome]}

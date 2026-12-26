@@ -27,7 +27,8 @@ _LOG_FIELDS = frozenset(
     "outcome duration_ms input_tokens output_tokens budget_ms error_code error_type source "
     "component_id model_id model_calls metered_calls cache_read_tokens reasoning_tokens "
     "ttft_ms tool_name tool_calls tool_errors "
-    "step_id step_name workflow_steps step_errors trace_enabled trace_sample_rate trace_backend".split()
+    "step_id step_name workflow_steps step_errors trace_enabled content_trace_enabled "
+    "trace_sample_rate trace_backend".split()
 )
 RUN_ID = re.compile(r"[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
 with (APP_DIR.parent / "pyproject.toml").open("rb") as manifest:
@@ -167,6 +168,8 @@ def _serialize(event: str, level: int, *, event_span: Span | None = None, **fiel
     span = current.get_span_context()
     if span.is_valid:
         data.update(trace_id=f"{span.trace_id:032x}", span_id=f"{span.span_id:016x}")
+    elif context and context.tracer is None and context.run_trace_id is not None:
+        data["trace_id"] = f"{context.run_trace_id:032x}"
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
