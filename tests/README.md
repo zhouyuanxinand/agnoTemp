@@ -104,7 +104,7 @@ JSON 就是最终成果时直接使用 `eval`。有额外必验项且响应可�
 
 使用 uv 和 Python 3.13。按本次变更选命令，`check` 必须给出具体模块或用例。
 
-本机执行容器入口脚本的用例需要 Bash 5.1 及以上，脚本用到了关联数组和 `wait -n -p`。直接启动 Python 服务或使用 Compose 启动镜像不要求宿主机升级 Bash。
+本机执行容器入口脚本用例建议使用 Bash 5.1 及以上。脚本每秒核对后端和 Nginx 的进程 ID，任一进程自行退出时会停止另一进程。非零退出码原样保留，意外的正常退出按故障返回 1。通过 Compose 正常停止容器时返回 0。直接启动 Python 服务或使用 Compose 启动镜像无需升级宿主机 Bash。
 
 - Linux 和 macOS 的预检会提示 Bash 版本。用 `bash --version` 核对，版本过低时将新版 Bash 所在目录放到当前终端的 `PATH` 前面。
 - Windows 预检跳过 Bash。[入口测试](packaging/test_build.py)通过 `git.exe` 定位同一 Git 安装目录下的 `bin/bash.exe`。在对应的 Git Bash 中运行 `bash --version`，版本过低时更新 Git for Windows。单独调整其他 Bash 的 `PATH` 不会改变测试使用的解释器。

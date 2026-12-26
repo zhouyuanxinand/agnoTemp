@@ -87,14 +87,19 @@ esac
 """
 
 
-def run_entrypoint(environment: dict[str, str]) -> subprocess.CompletedProcess:
+def run_entrypoint(environment: dict[str, str], *, nginx_first=False) -> subprocess.CompletedProcess:
     # 只替换进程和容器工作目录，保留入口脚本的环境设置与退出处理。
-    command = """
-cd() { [[ "$1" == /app ]]; }
+    if nginx_first:
+        services = """
+python() { exec sleep 15; }
+nginx() { return 0; }
+"""
+    else:
+        services = """
 python() { echo "$AGENT_HOST:$AGENT_PORT"; return 23; }
 nginx() { exec sleep 15; }
-source deploy/entrypoint.sh
 """
+    command = 'cd() { [[ "$1" == /app ]]; }\n' + services + 'source deploy/entrypoint.sh\n'
     return subprocess.run(
         [BASH, "-c", command],
         cwd=ROOT,
@@ -108,6 +113,11 @@ source deploy/entrypoint.sh
 
 @unittest.skipUnless(BASH, "需要 Bash，Windows 可使用 Git Bash")
 class BuildTest(unittest.TestCase):
+    def test_nginx_exiting_on_its_own_stops_backend(self):
+        result = run_entrypoint({}, nginx_first=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Nginx exited (status 0)", result.stderr)
+
     def test_container_uses_nginx_upstream_with_local_env(self):
         result = run_entrypoint({"AGENT_HOST": "0.0.0.0", "AGENT_PORT": "7778"})
         self.assertEqual(result.returncode, 23, result.stderr)

@@ -27,27 +27,22 @@ cd /app
 # 同一份 --env-file 可带本机开发端口。容器内始终与 Nginx 上游保持一致。
 export AGENT_HOST=127.0.0.1 AGENT_PORT=7777
 export AGENT_LOG_ROOT=/opt/logs
+
 python -m app.main &
 services[$!]=AgentOS
 nginx -g 'daemon off;' &
 services[$!]=Nginx
 
-# 任一服务自行退出都视为故障，保留其非零退出码。
-status=0
-pid=
-# 部分 Bash 版本的 wait -n 会跳过启动期间已经结束的任务。
-for child in "${!services[@]}"; do
-    if ! kill -0 "$child" 2>/dev/null; then
-        pid=$child
-        wait "$pid" || status=$?
-        break
-    fi
+# Bash 的 wait -n 可能跳过启动时已经结束的任务。按 PID 检查并读取退出码，
+# 再由 EXIT 钩子关闭另一个服务。任一服务自行正常退出也视为容器故障。
+while true; do
+    for child in "${!services[@]}"; do
+        kill -0 "$child" 2>/dev/null && continue
+        status=0
+        wait "$child" || status=$?
+        echo "${services[$child]} exited (status $status)" >&2
+        unset "services[$child]"
+        exit "$((status == 0 ? 1 : status))"
+    done
+    sleep 1
 done
-if [[ -z "$pid" ]]; then
-    wait -n -p pid || status=$?
-fi
-echo "${services[${pid:-0}]:-Unknown service} exited (status $status)" >&2
-if (( status == 0 )); then
-    status=1
-fi
-exit "$status"
