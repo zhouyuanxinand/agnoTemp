@@ -36,6 +36,14 @@ uv run --locked python -m app.main
 
 空项目由 FastAPI 提供 `/api/health`、`/health`、`/api/v1/catalog` 和三类原生清单，未开启鉴权时列表返回 `[]`。Agno 2.5.5 要求 AgentOS 至少有一个运行组件或数据库，注册后才创建 AgentOS。开发和测试环境提供 `/docs`、`/openapi.json`。如已有 `frontend/dist/index.html`，后端也能提供 `/home/`。镜像中页面由 Nginx 提供。
 
+### 普通 API
+
+规则可直接计算时优先用函数。需要独立 HTTP 接口时，在 `app/api/` 定义带输入输出模型的 FastAPI 路由，在 [api_router](app/api/routes.py) 返回前挂载，使用避开[保留路径](../README.md#agent-id)和已注册入口的固定地址。沿用服务鉴权和 `X-Correlation-ID`，需要页面调用时核对[同源代理](../frontend/README.md#自定义接口代理)。无需填充 `ENTRIES`。普通路由不会自动出现在调试台、获得 Agno 运行控制或产生 `run.finished`。
+
+在 `backend/tests/` 直接验证成功响应、非法参数 422、启用服务令牌后的未授权 401 及关联头。另从实际客户端验证结果。`platform --expect-entry` 仅检查已登记的平台入口，不能验收普通路由。
+
+`dev` 和 `test` 可使用 `local`。即使注册表为空，`prod` 的[配置校验](app/core/config.py)仍要求 `azure` 或 `openai` 和至少 32 位的独立 `AGENT_API_KEY`，[启动时](app/application.py)仍探测模型服务。若目标环境没有模型账号，应在选型时说明部署限制，另行确认运行方案，保留生产鉴权。
+
 ### 接入业务包
 
 从[选型指南](../documents/需求分析与架构选型指南.md)选择最简单的合适结构。单文件即可实现一个入口。需要独立提示词或多个模块时再拆包。[注册表](app/registry.py)的 `ENTRIES` 只包含对外公开的定义，不对整个文件系统做自动发现。
@@ -46,9 +54,20 @@ uv run --locked python -m app.main
 | [TeamSpec](app/teams/) | `factory(settings, *, streaming=False)` 返回 `build_structured_team(...)` | `POST /teams/<id>/runs` |
 | [WorkflowSpec](app/workflows/) | `factory(settings)` 返回 `ValidatedWorkflow(...)`，步骤可包含 Team | `POST /workflows/<id>/runs` |
 
-原生表单显式指定 `message` 和 `stream`。响应保留运行标识、状态、结果和统计，过滤消息历史、工具结果、成员响应和中间产物。平台 JSON 默认使用 `POST /api/<id>`。Agent 与 Team 的 AG-UI 使用 `POST /api/<id>/agui`，输入 `messages`、`threadId` 和 `runId` 等。Workflow 使用 `POST /api/<id>/events`，接收与 JSON 接口相同的请求体。完整示例见[操作手册](../documents/Agent开发操作手册.md)。
+### 协议与请求字段
 
-平台 JSON 与 Workflow 步骤流接收 `TextRequest`。`request.to_agent_input()` 默认返回去除首尾空白的 `text`。`biz_id` 单独传入 `user_id`，不能作为鉴权依据。添加字段后需[显式映射](../documents/Agent开发操作手册.md#扩展-json-请求字段)，并把请求子类传入入口的 `request`。自定义路径按[前端代理规则](../frontend/README.md#自定义接口代理)同步配置。
+先按调用方核对每个必填项。表中为默认路径，定制路径同步[前端代理](../frontend/README.md#自定义接口代理)和验收样例。
+
+| 调用方式 | 正文与扩展字段 | 验收重点 |
+| --- | --- | --- |
+| 三种入口的 `POST /api/<id>` | `text` 和请求类声明的字段 | 必填字段缺失或非法时返回 422 |
+| Workflow 的 `POST /api/<id>/events` | 与平台 JSON 共用请求类和映射 | 同样的校验，流式结果也应反映选项 |
+| Agent 和 Team 的 `POST /api/<id>/agui` | 从 `messages` 取正文，另传 `threadId`、`runId` 等协议字段 | 不走请求类映射，非空 `forwardedProps` 返回 422 |
+| Agno 原生表单 `POST /{agents,teams,workflows}/<id>/runs` | 显式指定 `message` 和 `stream` | 普通与流式都不自动处理平台扩展字段，需分别实测 |
+
+平台 JSON 和步骤流调用 `TextRequest.to_agent_input()`，默认返回去除首尾空白的 `text`。`biz_id` 单独传入 `user_id`，不能作为鉴权依据。扩展时将请求子类绑定到入口的 `request` 并[显式映射](../documents/Agent开发操作手册.md#扩展-json-请求字段)。原生表单响应保留运行标识、状态、结果和统计，过滤消息历史、工具结果、成员响应和中间产物。
+
+使用相同正文、不同选项和缺失选项核对效果。若所有渠道都必须执行同一选项，仅凭正文成功不能通过验收。先约定适用渠道或确认接口调整，只有业务允许省略时才采用默认行为。
 
 平台 JSON 和步骤流的 `text`、原生表单的 `message`、AG-UI 每条用户正文都按去除首尾空白后的 1 至 6000 个 Unicode 码点校验。业务请求继承 `TextRequest` 后可用 `text: str = Field(description=...)` 补充说明，基类仍校验长度并在 OpenAPI 输入模型中声明限制。AG-UI 至少需要一条用户文本消息，同一条消息的多个文本块先按顺序拼接。JSON、步骤流和 AG-UI 传递去除首尾空白的正文，原生表单保留 Agno 收到的原文。非法输入在执行前返回 422 和 `X-Error-Code: INPUT_VALIDATION_FAILED`。
 
@@ -149,7 +168,26 @@ OpenAI 兼容模式通过 Agno `OpenAILike` 调用 `POST /chat/completions`，�
 
 从 `backend/` 指定 `tests/` 下的文件或用例，pytest 会加载 [tests/pytest.ini](tests/pytest.ini)，自动启用异步用例。需要分支覆盖统计时使用 `uv run --locked pytest -q --cov --cov-report=term-missing tests/test_registry.py`。该命令按 [tests/.coveragerc](tests/.coveragerc) 统计 `app/`，结果只代表所选用例。IDE 工作目录设为 `backend/`，必要时显式传 `-c tests/pytest.ini`。
 
-- 验证空项目、鉴权和错误处理时执行 `uv run --locked pytest -q tests/test_http.py`。
-- 修改工厂、注册或模型适配时按 [Agno 规范](AGENTS.md#按修改选测试)选文件。后端测试用 [probe.py](tests/probe.py) 的 `agui(text)` 构造请求，按需指定 `run_id` 和 `thread_id`，用 `events(response)` 检查 HTTP 状态、事件流类型并读取分片。
-- 在 `frontend/` 完成 `pnpm install --frozen-lockfile` 和 `pnpm run build`，回到 `backend/` 运行 `uv run --locked pytest -q tests/test_ui_assets.py`。确认 `/home` 跳转到 `/home/index.html`，`/home/` 提供相同页面，脚本和样式均可加载。
-- 修改环境和资源时核对[环境与配置](../README.md#3-环境与配置)和[资源交付范围](../README.md#资源交付范围)。环境文件中包含真实值时不可提交。
+后端测试用 [probe.py](tests/probe.py) 的 `agui(text)` 构造请求，按需指定 `run_id` 和 `thread_id`，用 `events(response)` 检查 HTTP 状态、事件流类型并读取分片。修改环境和资源时核对[环境与配置](../README.md#3-环境与配置)和[资源交付范围](../README.md#资源交付范围)。
+
+### 按修改选测试
+
+只选受影响的文件。业务入口另跑 `tests/entries/` 中对应的用例。生产启动测试只用隔离配置和模拟传输。
+
+| 修改 | 命令 |
+| --- | --- |
+| 配置读取与选择 | `uv run --locked pytest -q tests/test_config.py` |
+| Team、Workflow、混合编排与本地工具执行效果 | `uv run --locked pytest -q tests/test_composition.py` |
+| 时间预算、工具与技能 | `uv run --locked pytest -q tests/test_harness.py tests/test_capabilities.py` |
+| 原生文件上传与 OpenAPI | `uv run --locked pytest -q tests/test_multipart.py`，迁移时[比较两个版本](../tests/README.md#迁移验收) |
+| 运行标识、受控取消与并发隔离 | `uv run --locked pytest -q tests/test_control.py` |
+| 入口注册、跨协议字段映射、路由冲突、普通与流式实例一致性 | `uv run --locked pytest -q tests/test_registry.py` |
+| 输入输出、公共工厂和模型适配 | `uv run --locked pytest -q tests/test_agent.py` |
+| 空项目、接口、公共鉴权、流式失败和文档 | `uv run --locked pytest -q tests/test_http.py` |
+| 运行日志、SDK 诊断与本机追踪 | `uv run --locked pytest -q tests/test_observability.py tests/test_diagnostics.py tests/test_tracing.py`，按影响补验请求、编排和模型适配 |
+| 内容级追踪、追踪查询接口与凭据剔除 | `uv run --locked pytest -q tests/test_content_tracing.py` |
+| Azure SDK 和生产启动 | `uv run --locked pytest -q tests/test_azure.py`，仅模拟传输 |
+| OpenAI 兼容接口和生产启动 | `uv run --locked pytest -q tests/test_openai.py`，仅模拟传输 |
+| 本地生产构建的静态页面 | 先在 `../frontend` 执行 `pnpm install --frozen-lockfile` 和 `pnpm run build`，回到此目录执行 `uv run --locked pytest -q tests/test_ui_assets.py` |
+
+静态页面检查包括 `/home` 跳转到 `/home/index.html`、`/home/` 提供相同页面以及脚本、样式可加载。

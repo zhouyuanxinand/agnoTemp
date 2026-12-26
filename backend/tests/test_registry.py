@@ -5,13 +5,15 @@ from typing import Literal
 import httpx
 import pytest
 from agno.agent import Agent
-from probe import agui, events, probe_spec
+from agno.workflow import Step
+from probe import GROUP, agui, connect, events, finish, probe_spec, workflow
 from pydantic import BaseModel, RootModel
 from tests.integration.smoke import SAMPLES
 
 from app import registry
 from app.application import create_app
 from app.core.contracts import TextRequest
+from app.workflows import WorkflowSpec
 
 
 @pytest.fixture
@@ -68,8 +70,16 @@ async def test_one_definition_registers_json_native_and_stream(settings, monkeyp
         assert json.loads("".join(e.get("delta", "") for e in frames)) == expected
 
 
+@pytest.mark.parametrize(
+    ("spec", "path", "native_path"),
+    [
+        (probe_spec(), "/api/probe", "/agents/probe/runs"),
+        (GROUP, "/api/group", "/teams/group/runs"),
+        (workflow(Step(name="prepare", executor=finish)), "/api/pipe", "/workflows/pipe/runs"),
+    ],
+)
 async def test_custom_json_maps_validated_fields_to_agent_input(
-    settings, monkeypatch, registration
+    settings, monkeypatch, spec, path, native_path
 ):
     class ChoiceRequest(TextRequest):
         part: Literal["first", "last"]
@@ -77,20 +87,31 @@ async def test_custom_json_maps_validated_fields_to_agent_input(
         def to_agent_input(self) -> str:
             return self.model_dump_json(include={"part", "text"})
 
-    _, spec = registration
-    monkeypatch.setattr(registry, "ENTRIES", (replace(spec, request=ChoiceRequest),))
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=create_app(settings)), base_url="http://test"
-    ) as client:
+    async with connect(settings, monkeypatch, replace(spec, request=ChoiceRequest)) as client:
         body = {"text": "  甲  乙  ", "biz_id": "unshared"}
+        assert (await client.post(path, json=body)).status_code == 422
         for part in ("first", "last"):
-            reply = await client.post("/api/probe", json={**body, "part": part})
+            reply = await client.post(path, json={**body, "part": part})
             assert reply.status_code == 200
             assert json.loads(reply.json()["value"]) == {"text": "甲  乙", "part": part}
-        invalid = await client.post("/api/probe", json={**body, "part": "other"})
+        invalid = await client.post(path, json={**body, "part": "other"})
         assert invalid.status_code == 422
-        native = await client.post("/agents/probe/runs", data={"message": "甲", "stream": "false"})
+        native = await client.post(native_path, data={"message": "甲", "stream": "false"})
         assert native.json()["content"] == {"value": "甲"}
+
+        if isinstance(spec, WorkflowSpec):
+            assert (await client.post(path + "/events", json=body)).status_code == 422
+            frames = events(await client.post(path + "/events", json={**body, "part": "last"}))
+        else:
+            forwarded = {**agui("甲"), "forwardedProps": {"part": "last"}}
+            assert (await client.post(path + "/agui", json=forwarded)).status_code == 422
+            frames = events(await client.post(path + "/agui", json=agui("甲")))
+        assert frames[-1]["type"] == "RUN_FINISHED"
+        streamed = json.loads("".join(e.get("delta", "") for e in frames))
+        if isinstance(spec, WorkflowSpec):
+            assert json.loads(streamed["value"]) == {"text": "甲  乙", "part": "last"}
+        else:
+            assert streamed == {"value": "甲"}
 
 
 def test_rejects_non_object_output_at_registration(settings, monkeypatch, registration):

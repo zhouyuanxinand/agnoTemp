@@ -1,4 +1,4 @@
 interface:
   display_name: "Agno 入口开发与运行排障"
   short_description: "从日志和追踪定位慢请求与失败，或按已确认的方案开发、联调公开入口"
-  default_prompt: "使用 $agno-entry-development 按我的问题选取证据，排查已有运行并说明仍无法确认的部分。若任务是接入已确认的入口，验证离线执行、流式结果、调试台展示和最终交付。"
+  default_prompt: "使用 $agno-entry-development 只读排查已有运行，区分实测与未知。开发已确认的入口时，按协议验证字段和最终交付，区分端内回归、联调与独立评测。"

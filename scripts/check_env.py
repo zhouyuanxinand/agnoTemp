@@ -154,7 +154,11 @@ def main(argv: list[str] | None = None) -> int:
     if missing:
         print(f"[提示] 请核对当前工作区，缺少 {', '.join(missing)}")
     else:
-        print(f"[协作] 从当前工作区读取 {', '.join(guides)} · 公开入口 {registry}")
+        root, backend, frontend = ((ROOT / path).stat().st_size for path in guides)
+        print(f"[协作] 已找到 {', '.join(guides)} · 公开入口 {registry}")
+        print(
+            f"[协作] 指令文件大小 · 根+backend {root + backend} B · 根+frontend {root + frontend} B"
+        )
     try:
         profile = select_profile(os.environ)
     except ValueError as exc:

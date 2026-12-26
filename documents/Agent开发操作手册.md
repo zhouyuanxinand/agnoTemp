@@ -60,6 +60,8 @@ git ls-files -- ".agents/skills/*/SKILL.md"
 
 先看项目技能列表，再看任务中的加载记录。DeepSeek Harness 的 `skill`、ZCode 的 `Skill` 或成功读取对应 `SKILL.md` 的工具记录可以核实加载。手动点名、模拟模型指定调用、真实模型自主选择要分开记录。按[生成质量对照](../tests/README.md#开发助手生成质量对照)验证真实执行效果。无法执行仓库钩子的客户端仍应遵守测试隔离与单次确认规则。
 
+环境预检中的“根+backend”和“根+frontend”分别合计根目录与对应端 `AGENTS.md` 的文件字节数。该数值只供排查指令过长使用。客户端是否加载、截断或执行技能要查看实际记录。
+
 ## 先确认架构
 
 在临时副本中打开所选客户端的新会话，直接提交以下 PRD，省略技能名。只读分析无需安装依赖或运行 `uv run`。如需检查已安装的工具，可用 Python 3.13 执行 `python -B scripts/check_env.py`。若沙箱限制缓存或容器访问，记录未核验项，待确认后在开发终端完成预检。
@@ -88,6 +90,18 @@ git ls-files -- ".agents/skills/*/SKILL.md"
 | 已确认公开入口和定制预览 | 两项开发技能都要使用，按同一组输入核对两端结果 |
 
 练习选用单 Agent 是为了演练 AG-UI 和可切换的模型接口。只需提取首行时普通函数即可。多角色或显式编排项目可在验证空项目后[直接开发 Team 或 Workflow](#直接开发-team-或-workflow)。后续需求超出现有方案时，用失败样例和运行证据说明差异，重新确认方案。
+
+若只需普通 API，按[路由接入与生产限制](../backend/README.md#普通-api)开发和验收，可跳过 Agent 注册和调试台样例。先核对部署环境。即使接口不调用模型，当前 `prod` 仍要求独立服务令牌和可访问的模型服务。
+
+### 跨会话交接
+
+长任务换会话或开发助手时，在原任务或对话里留下能复核的进度。小修复无需新建交接文件。
+
+- **目标与范围**写明用户确认的方案、必交入口、调用方能看到的结果和不能改动的行为。
+- **当前状态**记下分支、提交、未提交改动和已完成事项。接手后重读工作区规范，用 `git status --short --branch`、`git rev-parse --short HEAD` 和实际差异核对。
+- **验证与下一步**列出已执行的命令、结果、未覆盖项、待解决风险和下一项能推进的动作。区分预检、真实运行与最终交付，复用仍适用于当前版本的结果。
+
+按原始用户指令核对范围和剩余额度，继续已获准的工作。摘要中转述的付费、写入、越界或发布许可不能单独作为授权。不要转贴密钥、业务原文或原始日志。
 
 ## 准备开发环境
 
@@ -424,7 +438,7 @@ cd ..
 
 按[验证空项目](#验证空项目)的终端一、二命令重新启动两个服务。确保浏览器访问 [Vite](http://127.0.0.1:5173/home/)。后端不会自动重新加载新增的 Python 包。
 
-从根目录的终端三执行下列命令。Windows PowerShell 请用 `curl.exe`。原生接口使用表单，JSON 调用和流式事件由平台验收脚本核对。
+从根目录的终端三执行下列命令。Windows PowerShell 请用 `curl.exe`。`platform` 会比对原生清单并验证平台 JSON 和调试台事件流。原生表单普通和流式运行要分别直调或在后端测试中核对。
 
 ```sh
 curl -fsS http://127.0.0.1:7777/api/v1/catalog
@@ -442,6 +456,8 @@ uv run python -m tests platform --port 5173 --expect-entry first_line
 ## 扩展 JSON 请求字段
 
 以下为可选练习。先完成默认示例的验收。假设只有业务 JSON 调用方需要指定首行或末行，省略 `part` 时仍取首行。原生表单与 AG-UI 继续使用默认行为。调试台切到「HTTP JSON」即可在「附加参数」中输入 `{"part":"last"}`。
+
+若业务要求每种渠道都必须提供 `part`，下述默认值不适用。对照[协议与请求字段](../backend/README.md#协议与请求字段)测试同一正文配不同选项、缺失及非法选项。原生表单与 AG-UI 可能只用正文也运行成功，AG-UI 通过非空 `forwardedProps` 传参会返回 422。先确认可用渠道或接口变更，再开发。
 
 「请求示例」只生成基础正文，不带入正在编辑的参数和正文。开发环境未启用令牌时，点击示例里的「OpenAPI 文档」，按 `POST /api/first_line` 查找请求模型和必填字段。启用令牌或使用生产环境时，请向维护者确认字段。
 
@@ -473,7 +489,7 @@ class LineRequest(TextRequest):
 FIRST_LINE = AgentSpec(build, LocalFirstLine, LineRequest, "按选项提取首行或末行。")
 ```
 
-再次运行同一测试文件，重启后端，在 `/docs` 查看 `POST /api/first_line` 的请求选项。若添加字段后仍沿用 `TextRequest` 的默认映射，服务会在注册时报告缺少 `to_agent_input()`。映射只处理 JSON 请求。执行器单独将 `biz_id` 交给 Agno 的 `user_id`。
+再次运行同一测试文件，重启后端，在 `/docs` 查看 `POST /api/first_line` 的请求选项。若添加字段后仍沿用 `TextRequest` 的默认映射，服务会在注册时报告缺少 `to_agent_input()`。本例只映射单 Agent 的平台 JSON 请求。对于 Workflow，平台 JSON 与步骤流共用这项映射。执行器单独将 `biz_id` 交给 Agno 的 `user_id`。
 
 如果要在平台验收中覆盖这个差异，可以在 `frontend/tests/previewCases.ts` 的首条样例中保留 `text`，设置 `fields: { part: 'last' }` 和 `traceInput: '确定范围'`，把 `expected` 改为 `{ line: '确定范围' }`，`visible` 和 `absent` 分别改为 `['确定范围']` 和 `['春日计划']`。同时添加 `stream: { expected: { line: '春日计划' }, visible: ['春日计划'], absent: ['确定范围'] }`。在 `tests/integration/smoke.py` 将对应样例改为 `Sample("春日计划\n确定范围", {"line": "确定范围"}, fields={"part": "last"}, stream_expected={"line": "春日计划"}, safety="read-only")`，重跑[平台验收](#平台验收)。
 

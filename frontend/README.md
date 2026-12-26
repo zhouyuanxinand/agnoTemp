@@ -118,14 +118,20 @@ Nginx 仅对 `/home/assets/` 下带 8 位内容哈希的脚本分块设置一年
 
 正式应用由 `vite.config.ts` 和 `tsconfig.json` 构建。Vitest 只加载 [tests/vitest.config.ts](tests/vitest.config.ts)，测试类型使用 [tests/tsconfig.json](tests/tsconfig.json)。所有测试、夹具和模拟都放在 `tests/`，禁止写入 `src/`。开发、测试与构建入口会先检查前端边界，越界时需弹窗并由用户单次确认。跨端联调见[平台测试工作包](../tests/README.md)。
 
-```sh
-pnpm run typecheck:tests
-pnpm test tests/agents.test.ts
-pnpm test tests/contracts.test.ts
-pnpm test tests/Workbench.test.tsx
-pnpm test tests/traces.test.tsx
-pnpm run build
-```
+在 `frontend/` 只执行受影响的检查，pnpm 直接接文件名，不加 `--`。
+
+| 修改 | 命令 |
+| --- | --- |
+| 用例与测试配置 | `pnpm run typecheck:tests`，再选对应 Vitest 文件。测试启用 `noUncheckedIndexedAccess`，访问查找结果或解构出的数组项前先确认存在 |
+| SSE、分片和错误事件 | `pnpm test tests/stream.test.ts` |
+| 新增字段、枚举、请求形状 | `pnpm test tests/contracts.test.ts` |
+| 开发端口、预览与代理分流 | `pnpm test tests/proxy.test.ts tests/agents.test.ts` |
+| 新增业务包、默认排序与接口地址 | `pnpm test tests/agents.test.ts` |
+| 页面、选项、取消、令牌 | `pnpm test tests/Workbench.test.tsx` |
+| 日志与追踪查看 | `pnpm test tests/traces.test.tsx` |
+| 入口、依赖、类型或构建配置 | `pnpm run build` 后核对[静态页面](../backend/README.md#按修改选测试) |
+
+[Vitest 默认在 Node 中运行](tests/vitest.config.ts)。用 Testing Library 渲染组件或访问 DOM 时，文件首行写 `// @vitest-environment jsdom`，可参考[调试台用例](tests/Workbench.test.tsx)。纯契约测试沿用 Node。没有设置 `AGENT_TEST_PORT` 时联调用例会跳过。交付时说明是否另做了真实浏览器和移动端视觉验收。
 
 首次拉取时，定制组件和页面样例均为空，`agents.test.ts` 会跳过样例检查。任一侧有登记时就会执行检查，定制组件缺少样例时检查失败。空页面的接入指引和运行按钮由 `Workbench.test.tsx` 验证。
 

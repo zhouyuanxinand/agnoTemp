@@ -148,7 +148,7 @@ agnoTemp/
 ├── tests/              联调、迁移验收、离线评测、打包与边界检查
 ├── deploy/             Nginx、容器入口及可选的模型配置和追踪库挂载
 ├── scripts/            环境预检、服务生成、边界检查与镜像归档
-├── .agents/skills/     Codex 项目技能
+├── .agents/skills/     开发助手共用的三个项目技能
 ├── documents/          选型指南、开发手册、日志规范与 Docker 打包准则
 ├── .codex/             Codex 写入前检查
 ├── .githooks/          Git 提交前与推送前检查
@@ -169,7 +169,7 @@ agnoTemp/
 
 | 技能 | 使用时机 |
 | --- | --- |
-| [agno-architecture](.agents/skills/agno-architecture/SKILL.md) | 分析 PRD，提出方案、验收标准和成本风险，等待用户确认 |
+| [agno-architecture](.agents/skills/agno-architecture/SKILL.md) | 分析 PRD，核对调用方、必填字段、部署条件和验收标准，提出方案与风险，等待用户确认 |
 | [agno-entry-development](.agents/skills/agno-entry-development/SKILL.md) | 只读排查已有运行的慢请求、失败与版本差异。确认方案后接入 Agent、Team 或 Workflow，联调并验证最终效果 |
 | [agno-frontend-design](.agents/skills/agno-frontend-design/SKILL.md) | 确认后设计 React 与 Ant Design 6 页面，按契约展示运行与交付状态 |
 
@@ -177,7 +177,7 @@ agnoTemp/
 
 DeepSeek Harness 和 ZCode 复用同一份项目规范和三个技能。按[客户端核对步骤](documents/Agent开发操作手册.md#其他开发助手)检查指令来源、技能发现与实际调用，在临时副本做[生成质量对照](tests/README.md#开发助手生成质量对照)。
 
-只读阶段无需安装依赖。已备好工具时可用 Python 3.13 执行 `python -B scripts/check_env.py`。确认后完成[环境准备](documents/Agent开发操作手册.md#准备开发环境)和[空项目验证](documents/Agent开发操作手册.md#验证空项目)，再接入首个入口。
+只读阶段无需安装依赖。已备好工具时可用 Python 3.13 执行 `python -B scripts/check_env.py`。确认后完成[环境准备](documents/Agent开发操作手册.md#准备开发环境)和[空项目验证](documents/Agent开发操作手册.md#验证空项目)，再接入首个入口。复杂任务按[交接说明](documents/Agent开发操作手册.md#跨会话交接)核对进度、原始确认和未验项。
 
 服务端另行[绑定运行时技能](documents/Agent开发操作手册.md#按需接入工具与技能)。
 
@@ -227,7 +227,7 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 
 `AGENT_HOST`、`AGENT_PORT` 调整本机 Python 监听。Compose 和直接运行镜像时，[容器入口](deploy/entrypoint.sh)均将这两项固定为 `127.0.0.1:7777`，Nginx 监听 80。更改外部端口时分别使用 `AGENT_HTTP_PORT` 或 `-p`。复制 [frontend/.env.example](frontend/.env.example) 为 `frontend/.env`，按需指定开发端口 `AGENT_DEV_PORT`、预览端口 `AGENT_PREVIEW_PORT` 和代理目标 `API_PROXY_TARGET`。多服务用[按路径分流](frontend/README.md#自定义接口代理)。并行调试参见[独立服务端口设置](documents/Agent开发操作手册.md#5-开发和测试)。任何令牌都不能写入浏览器构建变量。
 
-默认开发环境使用 `local`，无需密钥。注册 Agent 后可选择云模型。
+默认开发环境使用 `local`，无需密钥。[普通 API](backend/README.md#普通-api) 可以独立于 Agent 开发。即使注册表为空，`prod` 也需要服务令牌、云模型配置和启动探测。
 
 | 提供方 | 后端配置 |
 | --- | --- |
@@ -251,7 +251,7 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 | 注册后 | `POST /agents/<id>/runs`、`/teams/<id>/runs`、`/workflows/<id>/runs` | Agno 原生表单接口 |
 | 启用查看后 | `GET /traces`、`GET /traces/{trace_id}`、`GET /trace_session_stats`、`GET /api/v1/traces/lookup`、`GET /api/v1/traces/usage` | [列表、调用树、会话统计及按请求 ID 或追踪 ID 查询用量](documents/日志与可观测性规范.md#内容级追踪) |
 
-空注册表只装配 FastAPI 和平台接口。注册后重启后端即可启用 AgentOS。JSON 的 `text`、原生表单的 `message` 和 AG-UI 的每条用户正文去除首尾空白后均限 1 至 6000 个 Unicode 码点。JSON 还支持可选的 `biz_id`，扩展字段需在请求类中[实现输入映射](documents/Agent开发操作手册.md#扩展-json-请求字段)。
+空注册表只装配 FastAPI 和平台接口。注册后重启后端即可启用 AgentOS。JSON 的 `text`、原生表单的 `message` 和 AG-UI 的每条用户正文去除首尾空白后均限 1 至 6000 个 Unicode 码点。平台 JSON 与 Workflow 步骤流支持可选的 `biz_id` 和[映射后的扩展字段](documents/Agent开发操作手册.md#扩展-json-请求字段)。原生表单和 AG-UI 不自动使用相同映射，选型前按[协议](backend/README.md#协议与请求字段)核对必填字段。
 
 会话、记忆、评测、指标和运行历史查询依赖业务项目显式绑定的数据库。知识库接口需要带内容存储的知识实例。平台查询只读独立内容库，绑定会话库不会自动开放追踪接口。
 
@@ -320,23 +320,13 @@ ID 以小写字母开头，单词由小写字母或数字组成，用单个下�
 
 | 任务 | 目录 | 定向命令 |
 | --- | --- | --- |
-| 健康检查、空注册表、鉴权 | `backend` | `uv run --locked pytest -q tests/test_http.py` |
-| 单次运行控制、标识和取消 | `backend` | `uv run --locked pytest -q tests/test_control.py` |
-| 请求关联、日志脱敏和本机追踪 | `backend` | `uv run --locked pytest -q tests/test_observability.py tests/test_diagnostics.py tests/test_tracing.py tests/test_content_tracing.py` |
-| 修改 Agent 命名或注册 | `backend` | `uv run --locked pytest -q tests/test_agent.py tests/test_registry.py` |
-| Team、Workflow 和组合调用 | `backend` | `uv run --locked pytest -q tests/test_composition.py` |
-| 工具、技能与执行时限 | `backend` | `uv run --locked pytest -q tests/test_capabilities.py tests/test_harness.py` |
+| 后端契约、执行与观测 | `backend` | 按[后端命令表](backend/README.md#按修改选测试)选择文件。新增入口验证 `tests/test_registry.py` 和对应的业务用例 |
 | 离线 JSON 评测 | 根目录 | [准备独立用例](tests/README.md#离线评测)后执行 `uv run python -m tests eval <id>`，查看通过数、耗时和有效吞吐量。用例互相独立时可加 `--concurrency 2` |
 | 最终交付与基准对比 | 根目录 | 按[手册步骤](documents/Agent开发操作手册.md#交付验收与基准对比)核对使用方结果，按需执行[端到端 Benchmark](tests/README.md#端到端-benchmark) |
-| 修改调试台入口 | `frontend` | `pnpm test tests/agents.test.ts tests/Workbench.test.tsx` |
+| 前端类型、契约、流式处理、页面和构建 | `frontend` | 按[定向检查](frontend/README.md#定向检查)选择对应 Vitest 文件、类型检查或构建命令 |
 | 当前项目跨端登记 | 根目录 | 安装前端依赖后执行 `uv run --project backend --locked python -X utf8 -m tests check tests.scaffold.test_delivery.DeliveryTest.test_current_project` |
 | 手册示例端到端验收 | 根目录 | [手册完整演练](tests/README.md#手册完整演练)，含 Vite、离线评测、本机追踪与容器页面 |
-| 修改前端契约和交互 | `frontend` | `pnpm test tests/contracts.test.ts tests/Workbench.test.tsx` |
-| 修改追踪查看页 | `frontend` | `pnpm test tests/traces.test.tsx tests/proxy.test.ts` |
-| 修改分片处理 | `frontend` | `pnpm test tests/stream.test.ts` |
-| 前端测试类型 | `frontend` | `pnpm run typecheck:tests` |
-| 生产前端构建 | `frontend` | `pnpm run build` |
-| 调试台 `/home` 跳转和静态文件 | `backend` | 构建前端后执行 `uv run --locked pytest -q tests/test_ui_assets.py` |
+| 原生表单运行 | `backend` | 在入口用例中分别核对普通与流式结果。`platform` 对原生接口只比对清单 |
 | 测试边界检查 | 根目录 | `uv run python scripts/check_boundaries.py --no-dialog` |
 | 冒烟判定回归 | 根目录 | `uv run python -m tests check tests.integration.test_smoke` |
 | 历史资源与上传契约 | 根目录 | 用[迁移验收](tests/README.md#迁移验收)记录旧版基线并与新版比较 |

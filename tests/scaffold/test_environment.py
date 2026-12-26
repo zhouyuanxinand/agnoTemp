@@ -95,6 +95,10 @@ class EnvironmentTest(unittest.TestCase):
             self.assertTrue((root / path).is_file(), path)
             self.assertIn(path, report)
         self.assertIn("backend/app/registry.py", (root / "AGENTS.md").read_text(encoding="utf-8"))
+        root_size = len((root / "AGENTS.md").read_bytes())
+        for folder in ("backend", "frontend"):
+            size = root_size + len((root / folder / "AGENTS.md").read_bytes())
+            self.assertIn(f"根+{folder} {size} B", report)
 
     def test_preflight_validates_the_active_profile_without_showing_values_on_error(self):
         for profile in (None, "dev", "test", "prod"):

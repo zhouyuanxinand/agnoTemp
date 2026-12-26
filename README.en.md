@@ -16,6 +16,8 @@ Open the [workbench](http://127.0.0.1:7777/home/index.html) and check that the o
 
 The workbench reads the catalog headers `X-Run-Control`, `X-Stream-Features` and `X-Run-Timeout-Seconds`. **Request example** shows the base payload. Check the entry’s OpenAPI schema for additional required fields. Each user text must contain 1–6000 Unicode code points after trimming. Workflow streams pair each step by its run-local `stepId`. Idle SSE connections send heartbeat comments.
 
+Check [field support](backend/README.md#协议与请求字段) before promising the same behavior on every channel. Platform JSON and Workflow step streams share the request mapping. AG-UI and native run forms use their own inputs. Verify native runs directly in both modes. The platform check compares native catalogs only.
+
 **Cancel run** waits for the original response to confirm the outcome. Catalog refresh stays disabled during runs and cancellation. After **Stop receiving**, a browser timeout or an HTTP 504 without `X-Error-Code: RUN_TIMEOUT`, check the gateway and server logs before retrying. **Copy diagnostics** includes only IDs, status, timings and counters. Keep the per-run key in memory and out of logs. See the [control contract](backend/README.md#单次运行控制). For jobs that must survive disconnects or restarts, agree on persistent state, replay and cancellation before implementing [background execution](documents/Agent开发操作手册.md#单次运行与后台任务).
 
 Use AG-UI or Workflow SSE for long waits within one request. Heartbeats keep the connection open. The HTTP deadline applies to all members and parallel steps. A Workflow checks that deadline before starting each top-level step. Agree on [step failures, retries and compensation](documents/Agent开发操作手册.md#步骤失败与重试) with the user for each project. Native forms reject `background=true` with HTTP 400. AG-UI rejects background execution and nonempty `resume` requests with HTTP 422.
@@ -24,11 +26,13 @@ Each component has its own tool call limit. Use `component_id` and `tool_name` i
 
 ## Development
 
-Codex discovers the three [development skills](README.md#开发助手技能) in `.agents/skills/`. To check automatic selection, submit a PRD without naming a skill in a fresh session. Check which instructions were read and confirm that implementation waits for your approval. Follow the [walkthrough](documents/Agent开发操作手册.md#先确认架构) to verify backend, frontend and combined tasks. These skills ship with the source and stay outside the Docker build. Agno loads runtime skills from [backend/app/skills/](backend/app/skills/) only when explicitly bound.
+Open the repository root in [Codex, DeepSeek Harness or ZCode](documents/Agent开发操作手册.md#其他开发助手). Check that all three [development skills](README.md#开发助手技能) come from this checkout’s `.agents/skills/`. To check automatic selection, submit a PRD without naming a skill in a fresh session. Check which instructions were read and confirm that implementation waits for your approval. Follow the [walkthrough](documents/Agent开发操作手册.md#先确认架构) to verify backend, frontend and combined tasks. These skills ship with the source and stay outside the Docker build. Agno loads runtime skills from [backend/app/skills/](backend/app/skills/) only when explicitly bound.
 
 For new requirements, compare the [execution options](documents/需求分析与架构选型指南.md) and agree on the design with the user before making changes. Publish top-level entries in [the registry](backend/app/registry.py). The workbench reads `GET /api/v1/catalog` and renders structured JSON without a custom UI. Agents and Teams use AG-UI. Workflows stream step events. See the [composition examples](documents/Agent开发操作手册.md#直接开发-team-或-workflow).
 
 Read-only planning requires no installation. If the tools are already available, use Python 3.13 to run `python -B scripts/check_env.py` without initializing the uv cache. After approval, run `uv run python scripts/check_env.py` in a writable checkout before installing dependencies. For container checks, add `--require-docker`. Unset `APP_ENV` and select `dev`, `test` or `prod` with `SPRING_PROFILES_ACTIVE`. The default is `dev`.
+
+A [plain API](backend/README.md#普通-api) can run without registering an Agent. Even with an empty registry, `prod` requires a separate service token and probes the configured Azure or OpenAI-compatible provider at startup.
 
 For [OpenAI-compatible Chat Completions](documents/Agent开发操作手册.md#接入-openai-兼容接口), copy [openai.example.yml](backend/app/config/openai.example.yml) to `backend/app/config/dev.openai.local.yml`. Set `base_url`, `model` and `api_key` in the private copy and restart the backend. The HTTPS base URL excludes `/chat/completions`. Only the empty template belongs in Git.
 
