@@ -52,11 +52,6 @@ export const traceSummarySchema = z.object({
   end_time: instant,
   total_spans: z.number(),
   error_count: z.number(),
-  input: text,
-  run_id: z.string().optional(),
-  agent_id: z.string().optional(),
-  team_id: z.string().optional(),
-  workflow_id: z.string().optional(),
 })
 export type TraceSummary = z.infer<typeof traceSummarySchema>
 
@@ -72,7 +67,9 @@ export const tracePageSchema = z.object({
 export type TracePage = z.infer<typeof tracePageSchema>
 
 export const traceDetailSchema = traceSummarySchema.extend({
+  input: text,
   output: text,
+  run_id: z.string().optional(),
   session_id: z.string().optional(),
   tree: z.array(traceNodeSchema),
 })
@@ -134,7 +131,7 @@ const overview = z.object({
 export type Overview = z.infer<typeof overview>
 const overviewResult = z.union([overview, z.object({ store: z.enum(['missing', 'uninitialized']) })])
 const timeline = z.array(traceUsageSchema.extend({
-  ...labels.shape, name: z.string(), start_time: instant, offset_ms: count, task_id: z.string().optional(),
+  ...labels.shape, name: z.string(), start_time: instant, end_time: instant.optional(), offset_ms: count, task_id: z.string().optional(),
   span_id: z.string(), parent_span_id: z.string().nullable(), step_id: z.string().optional(),
 }))
 export type Timeline = z.infer<typeof timeline>
@@ -215,7 +212,7 @@ export async function listTraces(query: TraceQuery, token: string, signal: Abort
   const params = new URLSearchParams({ page: String(query.page), limit: String(query.limit) })
   if (query.status) params.set('status', query.status)
   if (query.start) params.set('start_time', query.start)
-  return request('/traces?' + params, token, signal, tracePageSchema)
+  return request('/api/v1/traces/summaries?' + params, token, signal, tracePageSchema)
 }
 
 export function getTrace(id: string, token: string, signal: AbortSignal) {

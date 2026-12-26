@@ -17,6 +17,7 @@ const entry = {
 }
 const traceId = 'a'.repeat(32)
 const otherId = 'b'.repeat(32)
+const summaries = '/api/v1/traces/summaries?'
 const start = '2026-12-25T03:00:00.100Z'
 const end = '2026-12-25T03:00:00.200Z'
 
@@ -82,7 +83,7 @@ afterEach(cleanup)
 
 function tracing(options: { list?: number | 'invalid'; usage?: false | 401 | 503 | 'invalid' } = {}) {
   serve((url) => {
-    if (url.startsWith('/traces?')) {
+    if (url.startsWith(summaries)) {
       if (options.list === 404 || options.list === 503) return Response.json({}, { status: options.list })
       if (options.list === 'invalid') return Response.json({ data: [{ trace_id: 'private-broken' }], meta: {} })
       return Response.json(page)
@@ -206,6 +207,45 @@ describe('追踪查看页', () => {
     expect(screen.getAllByText(/原始 JSON ·/)).toHaveLength(3)
   })
 
+  it('跨 UTC 日期的调用从深链接查结束日日志，刷新仍按追踪区分复用的请求 ID', async () => {
+    history.replaceState(null, '', '/console/traces/' + traceId)
+    catalog = Response.json([], { headers: { 'X-Trace-Overview': 'bearer', 'X-Log-Viewer': 'bearer' } })
+    const root = { ...usage, name: 'agent.run', span_id: 'p', parent_span_id: null,
+      start_time: '2026-12-24T23:59:59.900Z', end_time: '2026-12-25T00:00:00.100Z', duration_ms: 200 }
+    serve(url => {
+      if (url.startsWith('/api/v1/traces/overview')) return Response.json({ store: 'missing' })
+      if (url === '/api/v1/traces/timeline?trace_id=' + traceId) return Response.json([root])
+      if (url.startsWith('/api/v1/traces/logs?date=2026-12-24')) return Response.json({
+        date: '2026-12-24', next: null, items: [{ file: '2026-12-24-0.log', line: JSON.stringify({
+          timestamp: root.start_time, level: 'INFO', event: 'run.finished', trace_id: otherId, correlation_id: usage.correlation_id,
+        }) }],
+      })
+      if (url.startsWith('/api/v1/traces/logs?')) return Response.json({ date: '2026-12-25', next: null, items: [] })
+    })
+    const user = userEvent.setup()
+    render(<App />)
+    fireEvent.change(await screen.findByLabelText('追踪查看令牌'), { target: { value: 'viewer-key' } })
+    await user.click(screen.getByRole('button', { name: '打开追踪' }))
+    await user.click(await screen.findByRole('button', { name: '查请求日志' }))
+    await screen.findByRole('region', { name: '原始日志' })
+    expect(readPage(new URL(location.href))).toMatchObject({
+      view: 'logs', day: '2026-12-25', trace: traceId, id: usage.correlation_id,
+    })
+    expect(urls()).toContain('/api/v1/traces/logs' + location.search)
+    await user.click(screen.getByRole('button', { name: '查询' }))
+    expect(location.search).toContain('trace_id=' + traceId)
+    await user.click(await screen.findByRole('button', { name: '同一请求 ID 的全部日志' }))
+    expect(location.search).not.toContain('trace_id=')
+    expect(location.search).toContain('correlation_id=' + usage.correlation_id)
+    act(() => history.back())
+    await screen.findByText(/仅本次调用/)
+    act(() => history.back())
+    await user.click(await screen.findByRole('button', { name: '查开始日日志' }))
+    expect(location.search).toContain('date=2026-12-24')
+    await screen.findByText('返回的日志与查询条件不符')
+    expect(screen.queryByRole('region', { name: '原始日志' })).toBeNull()
+  })
+
   it('URL 只保留公开定位字段，耗时缺失、零值与长耗时可区分', () => {
     const parse = (path: string) => readPage(new URL(path, 'http://localhost'))
     expect(parse('/console/traces/bad')).toBe('missing')
@@ -232,7 +272,7 @@ describe('追踪查看页', () => {
         { trace_id: traceId, name: 'workflow.step.finished', step_name: 'prepare',
           start_time: start, span_id: 's', parent_span_id: 'p' },
       ])
-      if (url === '/api/v1/traces/logs?date=2026-12-25&correlation_id=trace-01') return Response.json({
+      if (url === '/api/v1/traces/logs?date=2026-12-25&correlation_id=trace-01&trace_id=' + traceId) return Response.json({
         date: '2026-12-25', next: null, items: [{ file: '2026-12-25-0.log', line: raw }],
       })
     })
@@ -290,7 +330,8 @@ describe('追踪查看页', () => {
     const rows = await waitFor(() => screen.getAllByRole('row'))
     expect(rows.map((row) => row.textContent).join('|')).toContain('beta.arun')
     expect(rows[2]?.textContent).toContain('出错')
-    const query = urls().find((url) => url.startsWith('/traces?'))!
+    expect(urls().some(url => url.startsWith('/traces'))).toBe(false)
+    const query = urls().find((url) => url.startsWith(summaries))!
     const params = new URL(query, 'http://localhost').searchParams
     expect(params.get('page')).toBe('1')
     // 默认查看最近一天的追踪。
@@ -300,7 +341,7 @@ describe('追踪查看页', () => {
     // 分段控件的单选框不直接接收鼠标事件，点击它所在的标签。
     await user.click(within(view).getByRole('radio', { name: '出错' }).closest('label')!)
     await waitFor(() => {
-      const last = urls().filter((url) => url.startsWith('/traces?')).at(-1)!
+      const last = urls().filter((url) => url.startsWith(summaries)).at(-1)!
       expect(new URL(last, 'http://localhost').searchParams.get('status')).toBe('ERROR')
     })
     // 只有一页时不能继续向后翻页。
@@ -349,6 +390,21 @@ describe('追踪查看页', () => {
     expect(within(detail).queryByText('这条追踪没有并入用量记录')).toBeNull()
   })
 
+  it('刷新追踪时重新核对当前详情，记录已清理时移除旧正文', async () => {
+    tracing()
+    const user = await setup()
+    const view = await openTraces(user)
+    await user.click(await within(view).findByRole('button', { name: 'alpha.arun' }))
+    await within(view).findByText('synthetic-input')
+    serve(url => url.endsWith('/' + traceId)
+      ? Response.json({}, { status: 404, headers: { 'X-Error-Code': 'TRACE_NOT_FOUND' } })
+      : Response.json({ data: [], meta: { ...page.meta, total_pages: 0, total_count: 0 } }))
+    await user.click(within(view).getByRole('button', { name: '刷新追踪' }))
+    await within(view).findByText(/所选范围内没有追踪记录/)
+    expect(view.textContent).not.toContain('synthetic-input')
+    expect(await within(view).findByText(/记录已清理/)).toBeTruthy()
+  })
+
   it('从运行诊断按请求 ID 打开追踪，令牌只出现在请求头', async () => {
     request.mockImplementationOnce(() => Promise.resolve(Response.json({ ...health, auth_required: true })))
     request.mockImplementationOnce(() => Promise.resolve(Response.json([entry], { headers: { 'X-Trace-Viewer': 'bearer' } })))
@@ -366,7 +422,7 @@ describe('追踪查看页', () => {
           headers: { 'Content-Type': 'text/event-stream', 'X-Correlation-ID': 'trace-01' },
         })
       }
-      if (url.startsWith('/traces?')) return Response.json(page)
+      if (url.startsWith(summaries)) return Response.json(page)
       if (url === '/traces/' + traceId) return Response.json({ ...summary, tree })
       if (url === '/api/v1/traces/usage?trace_id=' + traceId) return Response.json(usage)
       if (url === '/api/v1/traces/lookup?correlation_id=trace-01') return Response.json(usage)
@@ -550,7 +606,7 @@ describe('追踪查看页', () => {
       spans: [span('result', 'run.failed', 'UNKNOWN', { status: 'ERROR', error: '输出校验未通过（OUTPUT_VALIDATION_FAILED）' })],
     })]
     serve((url) => {
-      if (url.startsWith('/traces?')) return Response.json(page)
+      if (url.startsWith(summaries)) return Response.json(page)
       if (url === '/traces/' + traceId) {
         return Response.json({ ...summary, status: 'ERROR', tree: failedTree })
       }

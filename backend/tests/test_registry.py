@@ -217,11 +217,14 @@ def test_unusable_routes_are_rejected(settings, monkeypatch, registration, chang
     ("path", "operation", "reason"),
     [
         ("/api/items/{key}", "getOther", "重复的接口"),
+        ("/api/items/latest", "getLatest", "被.*遮挡"),
         ("/api/others", "getItem", "operationId"),
         ("/console/other", "getOther", "页面路径"),
     ],
 )
-async def test_custom_api_conflicts_fail_before_serving(settings, path, operation, reason):
+async def test_custom_api_conflicts_fail_before_serving(
+    settings, path, operation, reason, service_logs
+):
     app = create_app(settings)
 
     async def read_item():
@@ -232,6 +235,23 @@ async def test_custom_api_conflicts_fail_before_serving(settings, path, operatio
     with pytest.raises(StartupError, match=reason):
         async with app.router.lifespan_context(app):
             pytest.fail("存在冲突时不可启动")
+    [failure] = service_logs("service.start_failed")
+    assert failure["error_code"] == "ENTRY_ROUTE_CONFLICT"
+    assert path not in str(failure) and not service_logs("service.ready")
+
+
+async def test_fixed_route_precedence_respects_method_and_converter(settings):
+    app = create_app(settings)
+
+    async def read_item():
+        return {}
+
+    app.add_api_route("/api/items/latest", read_item, operation_id="getLatest")
+    app.add_api_route("/api/items/{item_id:int}", read_item, operation_id="getItem")
+    app.add_api_route("/api/items/current", read_item, operation_id="getCurrent")
+    app.add_api_route("/api/items/123", read_item, methods=["POST"], operation_id="updateItem")
+    async with app.router.lifespan_context(app):
+        assert "/api/items/current" in app.openapi()["paths"]
 
 
 def test_custom_routes_allow_distinct_prefixes(settings, monkeypatch, registration):

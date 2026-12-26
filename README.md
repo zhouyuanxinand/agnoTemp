@@ -103,7 +103,7 @@ pnpm run dev
 | `/` | 默认服务首页。业务项目可替换首页，在 `/app/<资源>` 增加业务页面 |
 | `/console/playground` | 运行调试，按需开启 |
 | `/console/traces`、`/console/traces/<trace_id>` | 运行概览、最近调用与单次时间轴 |
-| `/console/logs?date=2026-12-25&correlation_id=check-01` | 按 UTC 日期和请求 ID 查日志，筛选项可省略 |
+| `/console/logs?date=2026-12-25&correlation_id=check-01` | 按 UTC 日期、请求 ID 查日志，可加 `trace_id` 精确定位一次调用 |
 | `/console/content-traces` | 已授权的内容追踪和原生调用树 |
 
 本机需要运行调试时，在 `backend/app/config/dev.env` 设置 `AGENT_WORKBENCH_ENABLED=true` 并重启后端。若文件不存在，先复制同目录下的 `dev.env.example`。打开[运行调试](http://127.0.0.1:5173/console/playground)，未注册时显示「尚未接入 Agent」。所有环境默认隐藏调试。开关只控制页面，不改变接口和查看权限。
@@ -266,7 +266,9 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 | Workflow | `POST /api/<id>/events` | 与 JSON 接口相同的请求体，返回步骤进度与最终结果 |
 | 可取消的运行 | `POST /{agents\|teams\|workflows}/<id>/runs/<run_id>/cancel` | 需本次运行的控制凭证，202 表示已受理 |
 | 注册后 | `POST /agents/<id>/runs`、`/teams/<id>/runs`、`/workflows/<id>/runs` | Agno 原生表单接口 |
-| 启用查看后 | `GET /traces`、`GET /traces/{trace_id}`、`GET /trace_session_stats`、`GET /api/v1/traces/lookup`、`GET /api/v1/traces/usage` | [列表、调用树、会话统计及按请求 ID 或追踪 ID 查询用量](documents/日志与可观测性规范.md#内容级追踪) |
+| 日志、概览按需开启 | `GET /api/v1/traces/logs`、`GET /api/v1/traces/overview`、`GET /api/v1/traces/timeline` | [查询应用日志、运行概览和调用时间轴](documents/日志与可观测性规范.md#追踪查看页) |
+| 开放内容查看后 | `GET /api/v1/traces/summaries`、`GET /api/v1/traces/lookup`、`GET /api/v1/traces/usage` | 控制台列表只返回摘要，另可按请求 ID 或追踪 ID 查询用量 |
+| 开放内容查看后 | `GET /traces`、`GET /traces/{trace_id}`、`GET /trace_session_stats` | [Agno 原生列表、调用树和会话统计](documents/日志与可观测性规范.md#内容级追踪) |
 
 空注册表只装配 FastAPI 和平台接口。注册后重启后端即可启用 AgentOS。JSON 的 `text`、原生表单的 `message` 和 AG-UI 的每条用户正文去除首尾空白后均限 1 至 6000 个 Unicode 码点。平台 JSON 与 Workflow 步骤流支持可选的 `biz_id` 和[映射后的扩展字段](documents/Agent开发操作手册.md#扩展-json-请求字段)。原生表单和 AG-UI 不自动使用相同映射，选型前按[协议](backend/README.md#协议与请求字段)核对必填字段。
 
@@ -290,7 +292,7 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 
 没有请求 ID 时，在 `backend/` 执行 `uv run --locked python -m app.core.trace_report --profile dev --list --sort slowest --limit 5`，用返回的 `trace_id` [定位具体环节](documents/日志与可观测性规范.md#本机追踪与查询)。同一服务版本有多个部署时，可用 `AGENT_REVISION` 和 `AGENT_CONFIG_REVISION` [标记构建与配置](documents/日志与可观测性规范.md#版本对照)。
 
-[内容级追踪](documents/日志与可观测性规范.md#内容级追踪)需要额外设置 `AGENT_CONTENT_TRACE_ENABLED=true`。正文写入 `backend/logs/traces/<环境>-content.db`，可用 `AGENT_TRACE_DB_URL` 改为 PostgreSQL。只有单独设置 `AGENT_TRACE_API_KEY` 才开放正文查询。令牌可查看该库中的全部记录，须限制分发和数据保留期。
+[内容级追踪](documents/日志与可观测性规范.md#内容级追踪)需要注册公开入口并额外设置 `AGENT_CONTENT_TRACE_ENABLED=true`。正文写入 `backend/logs/traces/<环境>-content.db`，可用 `AGENT_TRACE_DB_URL` 改为 PostgreSQL。只有单独设置 `AGENT_TRACE_API_KEY` 才开放正文查询。令牌可查看该库中的全部记录。关闭采集并重启后，已有记录仍留在库内，按[保留期](documents/日志与可观测性规范.md#容器与存储)另行清理。
 
 在 `service.ready` 核对 `trace_enabled`（元数据）和 `content_trace_enabled`（内容）。按请求 ID 找到 `run.finished` 确认最终结果。调用树保留中间错误，恢复成功的运行仍计为成功。
 

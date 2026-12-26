@@ -198,6 +198,37 @@ async def test_content_trace_keeps_tool_io_and_usage(options, monkeypatch, servi
     assert "private-task" not in json.dumps(service_logs("tool.finished"))
 
 
+async def test_console_lists_content_without_fetching_span_payloads(options, monkeypatch):
+    settings = options(AGENT_API_KEY="service-only")
+    path = "/api/v1/traces/summaries"
+    access = {"Authorization": "Bearer service-only"}
+    async with running(settings, monkeypatch, probe_spec()) as (app, client):
+        assert (await client.get(path, headers=access)).status_code == 401
+        for index in range(2):
+            data = {"text": f"synthetic-{index}", "biz_id": "private-user"}
+            assert (await client.post("/api/probe", json=data, headers=access)).status_code == 200
+        native = (await view(client, "/traces")).json()["data"]
+        assert len(native) == 2 and native[0]["input"] == "synthetic-1"
+        # 列表仍提供筛选和翻页，但不应逐条取整棵调用树。
+        monkeypatch.setattr(
+            app.state.trace_store, "get_spans", lambda **_: pytest.fail("列表读取了正文")
+        )
+        for page in (1, 2):
+            result = await view(client, path, params={"page": page, "limit": 1, "status": "OK"})
+            assert result.status_code == 200
+            assert "synthetic-" not in result.text and "private-user" not in result.text
+            [row] = result.json()["data"]
+            assert row["trace_id"] == native[page - 1]["trace_id"]
+            assert row["total_spans"] == native[page - 1]["total_spans"]
+            assert result.json()["meta"]["total_pages"] == 2
+        assert (await view(client, path, params={"status": "ERROR"})).json()["data"] == []
+        assert (
+            await view(client, path, params={"start_time": "2099-01-01T08:00:00+08:00"})
+        ).json()["data"] == []
+        for invalid in ({"limit": 101}, {"start_time": "2026-01-01T00:00:00"}):
+            assert (await view(client, path, params=invalid)).status_code == 422
+
+
 @pytest.mark.parametrize("token", ["configured-token-0123456789abcdef", "abc123"])
 async def test_configured_credentials_never_reach_the_trace_store(options, monkeypatch, token):
     settings = options(AGENT_API_KEY=token)
@@ -349,6 +380,7 @@ async def test_metadata_does_not_opt_in_to_content(tmp_path, monkeypatch, env):
             await client.post("/api/probe", json={"text": "synthetic-default"})
         ).status_code == 200
         assert (await view(client, "/traces")).status_code == 404
+        assert (await view(client, "/api/v1/traces/summaries")).status_code == 404
     assert settings.trace_file.is_file() and not settings.content_trace_file.exists()
 
 
@@ -363,6 +395,7 @@ async def test_explicit_content_with_and_without_viewer(options, monkeypatch):
         )
         assert reply.status_code == 200
         assert (await client.get("/traces")).status_code == 404
+        assert (await client.get("/api/v1/traces/summaries")).status_code == 404
         assert (await client.get("/api/v1/traces/lookup")).status_code == 404
     assert settings.trace_file.is_file() and settings.content_trace_file.is_file()
     assert settings.content_trace_file == settings.trace_file.with_name("test-content.db")
@@ -511,7 +544,12 @@ async def test_unavailable_store_keeps_service_online(options, monkeypatch, tmp_
     async with running(settings, monkeypatch, probe_spec()) as (app, client):
         assert app.state.trace_store is None
         assert (await client.post("/api/probe", json={"text": "synthetic-body"})).status_code == 200
-        for path in ("/traces", "/traces/" + "a" * 32, "/trace_session_stats"):
+        for path in (
+            "/traces",
+            "/traces/" + "a" * 32,
+            "/trace_session_stats",
+            "/api/v1/traces/summaries",
+        ):
             reply = await view(client, path)
             assert reply.status_code == 503 and reply.json() == {
                 "detail": "追踪存储未启用或暂时不可用"
@@ -583,7 +621,7 @@ async def test_store_errors_are_not_echoed(options, monkeypatch, service_logs):
         monkeypatch.setattr(app.state.trace_store, "get_traces", broken)
         monkeypatch.setattr(app.state.trace_store, "get_trace", broken)
         monkeypatch.setattr(app.state.trace_store, "db_engine", BrokenEngine())
-        for path in ("/traces", "/traces/" + "a" * 32):
+        for path in ("/traces", "/traces/" + "a" * 32, "/api/v1/traces/summaries"):
             reply = await view(client, path)
             assert reply.status_code == 503
             assert reply.json() == {"detail": "追踪存储暂时不可用"}
@@ -599,7 +637,7 @@ async def test_store_errors_are_not_echoed(options, monkeypatch, service_logs):
             assert "private-store-detail" not in reply.text
 
     warnings = service_logs("tracing.query_failed")
-    assert len(warnings) == 4 and all(row["level"] == "WARNING" for row in warnings)
+    assert len(warnings) == 5 and all(row["level"] == "WARNING" for row in warnings)
     assert "private-store-detail" not in json.dumps(warnings)
 
 
@@ -718,7 +756,7 @@ async def test_dashboard_origin_may_preflight_without_token(options, monkeypatch
         permitted = await client.get("/traces", headers={**origin, **VIEW_HEADERS})
         assert permitted.status_code == 200 and permitted.headers["cache-control"] == "no-store"
         assert permitted.headers["access-control-allow-origin"] == origin["Origin"]
-        for path in ("/api/probe", "/api/v1/catalog"):
+        for path in ("/api/probe", "/api/v1/catalog", "/api/v1/traces/summaries"):
             pre = await client.options(path, headers={**preflight, **origin})
             assert pre.status_code == 401 and "access-control-allow-origin" not in pre.headers
         denied = await client.post("/api/probe", headers=VIEW_HEADERS, json={"text": "safe"})

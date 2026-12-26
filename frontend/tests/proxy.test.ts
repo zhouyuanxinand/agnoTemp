@@ -61,3 +61,10 @@ it('错误映射在启动前失败，不回显配置内容', () => {
     expect(() => settings(routes)).not.toThrow(/private/)
   }
 })
+
+it('额外服务不能接管主后端的清单、追踪与健康检查', () => {
+  for (const prefix of ['/api', '/api/v1', '/api/v1/traces', '/traces', '/trace_session_stats', '/api/health']) {
+    expect(() => settings(JSON.stringify({ [prefix]: 'http://127.0.0.1:7788' })), prefix).toThrow('API_PROXY_ROUTES')
+  }
+  expect(() => settings('{"/api/v10":"http://127.0.0.1:7788"}')).not.toThrow()
+})

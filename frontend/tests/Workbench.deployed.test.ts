@@ -199,6 +199,11 @@ async function checkTraces(page: Page, requestId: string, input: string, expecte
       await row.locator('summary').click()
       const line = await row.locator('pre').innerText()
       expect(JSON.parse(line)).toMatchObject({ event: 'run.finished', correlation_id: requestId, outcome: 'success' })
+      if (readers.traceOverview) {
+        const trace = new URL(page.url()).searchParams.get('trace_id')
+        expect(trace).toMatch(/^[a-f0-9]{32}$/)
+        expect(JSON.parse(line).trace_id).toBe(trace)
+      }
       expect(line).not.toContain(traceKey)
       expect(line).not.toContain(input)
     }

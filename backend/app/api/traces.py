@@ -6,12 +6,14 @@ import re
 import sqlite3
 from datetime import UTC, date, datetime
 from functools import wraps
-from typing import Annotated
+from typing import Annotated, Literal
 
 from agno.db.base import BaseDb
 from agno.os.routers.traces import get_traces_router
+from agno.os.routers.traces.schemas import TraceSummary
 from agno.os.settings import AgnoAPISettings
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import AwareDatetime
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import Settings
@@ -23,6 +25,7 @@ from app.core.tracing import check_store_errors, find_trace, flush_content
 OVERVIEW = "/api/v1/traces/overview"
 TIMELINE = "/api/v1/traces/timeline"
 LOGS = "/api/v1/traces/logs"
+SUMMARIES = "/api/v1/traces/summaries"
 
 
 def _require_store(request: Request) -> None:
@@ -103,6 +106,7 @@ def diagnostics_router(settings: Settings) -> APIRouter:
         def logs(
             day: Annotated[date | None, Query(alias="date")] = None,
             correlation_id: str | None = None,
+            trace_id: str | None = Query(None, pattern=r"^[a-f0-9]{32}$"),
             cursor: str | None = Query(None, pattern=r"^[0-9]{1,9}-[0-9]{1,10}$"),
         ):
             if correlation_id is not None and not CORRELATION_ID.fullmatch(correlation_id):
@@ -112,6 +116,7 @@ def diagnostics_router(settings: Settings) -> APIRouter:
                     settings.log_root / project["name"],
                     day or datetime.now(UTC).date(),
                     correlation_id=correlation_id,
+                    trace_id=trace_id,
                     cursor=cursor,
                     allowed=lambda row: is_application_log(row)
                     and row["environment"] == settings.profile,
@@ -178,6 +183,45 @@ def traces_router(db: BaseDb | None) -> APIRouter:
                 summary=route.summary,
                 description=route.description,
             )
+
+    @router.get(SUMMARIES, operation_id="listTraceSummaries", summary="分页查看内容追踪摘要")
+    def summaries(
+        request: Request,
+        page: int = Query(1, ge=1),
+        limit: int = Query(10, ge=1, le=100),
+        status: Literal["OK", "ERROR"] | None = None,
+        start_time: AwareDatetime | None = None,
+    ):
+        # Agno 原生 /traces 会逐条读取所有 Span 并附带输入。控制台选中详情后才需要正文。
+        try:
+            with check_store_errors():
+                rows, total = request.app.state.trace_store.get_traces(
+                    page=page,
+                    limit=limit,
+                    status=status,
+                    start_time=start_time.astimezone(UTC) if start_time else None,
+                )
+            fields = {
+                "trace_id",
+                "name",
+                "status",
+                "duration",
+                "start_time",
+                "end_time",
+                "total_spans",
+                "error_count",
+            }
+            return {
+                "data": [TraceSummary.from_trace(row).model_dump(include=fields) for row in rows],
+                "meta": {
+                    "page": page,
+                    "limit": limit,
+                    "total_count": total,
+                    "total_pages": (total + limit - 1) // limit,
+                },
+            }
+        except Exception as exc:
+            raise _unavailable(exc) from None
 
     @router.get("/api/v1/traces/lookup", summary="按请求关联内容追踪")
     def lookup(correlation_id: str, request: Request):

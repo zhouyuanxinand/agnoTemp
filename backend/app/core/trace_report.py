@@ -188,12 +188,12 @@ def report(
             trace_id = match[0]
         if trace_id:
             rows = db.execute(
-                "SELECT name, span_id, parent_span_id, start_time, attributes "
+                "SELECT name, span_id, parent_span_id, start_time, end_time, attributes "
                 "FROM agno_spans WHERE trace_id = ? ORDER BY start_time",
                 (trace_id,),
             )
             result = []
-            for name, span, parent, start, data in rows:
+            for name, span, parent, start, end, data in rows:
                 fields = public_fields(json.loads(data)) if parent else _root_fields(data)
                 item = dict(
                     fields,
@@ -203,6 +203,8 @@ def report(
                     parent_span_id=parent,
                     start_time=start,
                 )
+                if parent is None:
+                    item["end_time"] = end
                 result.append(item)
             root = next((row for row in result if row["parent_span_id"] is None), None)
             if root:
@@ -313,7 +315,7 @@ def main(argv=None):
     parser.add_argument("--entry-id", help="精确匹配入口 ID")
     parser.add_argument("--correlations", nargs="+", help="只统计给定的一组请求 ID")
     parser.add_argument(
-        "--protocol", choices=["json", "agui", "events", "native"], help="只选指定协议"
+        "--protocol", choices=["http", "json", "agui", "events", "native"], help="只选指定协议"
     )
     parser.add_argument("--outcome", choices=["success", "error", "timeout", "cancelled"])
     parser.add_argument("--error-code", help="根运行的错误码")

@@ -992,8 +992,9 @@ docker compose -p agent-cloud-check -f compose.yaml -f deploy/compose.openai.yam
 
 1. 复制 `backend/app/config/dev.env.example` 为本机 `dev.env`（已有文件时保留）。填入独立随机的 `AGENT_TRACE_API_KEY`，设置 `AGENT_LOG_VIEWER_ENABLED=true`。需要时间轴时另设 `AGENT_TRACE_OVERVIEW_ENABLED=true`、`AGENT_TRACE_ENABLED=true` 和 `AGENT_TRACE_SAMPLE_RATE=1`。保持 `AGENT_CONTENT_TRACE_ENABLED=false`。
 2. 重启后端或重建容器。从首页进入「日志与观测」。提交一次合成请求。尚无入口时可访问 `/api/v1/catalog` 并从响应头获取 `X-Correlation-ID`。
-3. 在[请求日志](http://127.0.0.1:5173/console/logs)输入独立查看令牌，按 UTC 日期和请求 ID 查询并展开「原始 JSON」。成功的探活与诊断查询可勾选显示。空项目可核对 HTTP 与生命周期事件。公开入口看 `run.finished`，普通 API 看 `http.request.*` 和状态码。打开[运行概览](http://127.0.0.1:5173/console/traces)，从「最近调用」选中一次已采样调用，展开模型、工具、Skill 或步骤查看脱敏字段，点「查请求日志」联查。只部署后端时须先构建前端，或用 Vite 访问。容器访问时将端口换成实际宿主端口。
-4. 排查结束后锁定页面。按需关闭两个查看开关、移除临时查看令牌并重启。查询与采集开关相互独立，关闭查看不会删除文件。分享单次定位地址用「复制链接」。浏览器刷新后需重新输入令牌。后台排障可按 [普通 API](../backend/README.md#普通-api) 接入显式 SDK 计时。
+3. 在[请求日志](http://127.0.0.1:5173/console/logs)输入独立查看令牌，按 UTC 日期和请求 ID 查询并展开「原始 JSON」。成功的探活与诊断查询可勾选显示。空项目可核对 HTTP 与生命周期事件。公开入口看 `run.finished`，普通 API 看 `http.request.*` 和状态码。打开[运行概览](http://127.0.0.1:5173/console/traces)，从「最近调用」选中一次已采样调用，展开模型、工具、Skill 或步骤查看脱敏字段，点「查请求日志」联查。
+4. 在日志页核对「仅本次调用」和记录中的 `trace_id`。要排查重发，点「同一请求 ID 的全部日志」查看该 UTC 日期的其他调用。跨日时默认查结束日，返回时间轴可选「查开始日日志」。超过 100 条可点「更早日志」继续。只部署后端时须先构建前端，或用 Vite 访问。容器访问时将端口换成实际宿主端口。
+5. 排查结束后锁定页面。按需关闭两个查看开关、移除临时查看令牌并重启。查询与采集开关相互独立，关闭查看不会删除文件。分享单次定位地址用「复制链接」。浏览器刷新后需重新输入令牌。后台排障可按 [普通 API](../backend/README.md#普通-api) 接入显式 SDK 计时。
 
 开发和测试环境默认开启元数据追踪。生产环境按需在 `backend/app/config/prod.env` 设置 `AGENT_TRACE_ENABLED=true` 并重启。演练时可用合成输入运行一次，在[运行诊断](日志与可观测性规范.md#调试台运行诊断)复制查询命令，进入对应服务的 `backend/` 执行。排查已有运行时直接查询已有记录。手动查询时把 `check-01` 替换为本次关联 ID。
 
@@ -1003,7 +1004,7 @@ uv run --locked python -m app.core.trace_report --profile dev --limit 20 --by-pr
 uv run --locked python -m app.core.trace_report --profile dev --list --sort slowest --limit 5
 ```
 
-第一条返回根 Span 和模型、工具或步骤明细。若 `tool_errors` 大于零，找出 `outcome=error` 的 `tool.finished`，通过 `component_id` 区分调用同名工具的成员，再核对 `run.finished` 判断是否恢复。
+第一条返回根 Span 和模型、工具或步骤明细。普通 API 可在后两条命令中加 `--protocol http` 单独查看。若 `tool_errors` 大于零，找出 `outcome=error` 的 `tool.finished`，通过 `component_id` 区分调用同名工具的成员，再核对 `run.finished` 判断是否恢复。
 
 第二条按入口和协议汇总最近 20 次采样运行。在 `stages` 中按组件查看模型、工具和步骤的次数、错误与耗时。先比较 `metered_calls` 与 `model_calls` 判断模型用量是否齐全。手册的本地模型不提供用量，Token 为空是预期行为。缓存读取和推理 Token 已包含在输入和输出中。
 
@@ -1017,8 +1018,8 @@ uv run --locked python -m app.core.trace_report --profile dev --list --sort slow
 
 1. 确认当前项目已注册入口。打开 `backend/app/config/dev.env`，文件不存在时从同目录的 `dev.env.example` 复制。只编辑本机文件。
 2. 设置 `AGENT_TRACE_ENABLED=true`、`AGENT_CONTENT_TRACE_ENABLED=true` 和 `AGENT_TRACE_SAMPLE_RATE=1`。为 `AGENT_TRACE_API_KEY` 单独生成一个随机令牌，至少使用 32 位可打印 ASCII 字符，避开空格。不要复用服务令牌或模型密钥。留空时只允许落库，不开放查询。
-3. 重启后端或重建容器并刷新调试台。检查 `service.ready` 的 `content_trace_enabled` 与 `trace_backend`。提交新的合成请求，展开「运行诊断」并选择「查看追踪」，输入查看令牌。也可直接访问 `/console/content-traces`。从时间轴选择「查内容追踪」时按追踪 ID 定位，再从 Agno 调用树选择环节。核对请求 ID、输入输出、模型调用次数及步骤数。工具失败后恢复成功时，调用树仍保留错误。最终状态和总耗时对照 `run.finished`。旧的元数据不会补生成正文。
-4. 查看完毕后点击「锁定追踪」。将 `AGENT_CONTENT_TRACE_ENABLED` 改回 `false` 并重启，即可停止保存新的正文，元数据仍可查询。已保存的 `backend/logs/traces/dev-content.db` 需按[保留期](日志与可观测性规范.md#容器与存储)另行管理。
+3. 重启后端或重建容器并刷新调试台。检查 `service.ready` 的 `content_trace_enabled` 与 `trace_backend`。提交新的合成请求，展开「运行诊断」并选择「查看追踪」，输入查看令牌。也可直接访问 `/console/content-traces`，列表只读取摘要，点选一条记录后再读取正文。从时间轴选择「查内容追踪」时按追踪 ID 定位，再从 Agno 调用树选择环节。核对请求 ID、输入输出、模型调用次数及步骤数。工具失败后恢复成功时，调用树仍保留错误。最终状态和总耗时对照 `run.finished`。旧的元数据不会补生成正文。
+4. 查看完毕后点击「锁定追踪」。将 `AGENT_CONTENT_TRACE_ENABLED` 改回 `false` 并重启，即可停止保存新的正文，元数据仍可查询。重启后正文查询返回 404。已有的 `backend/logs/traces/dev-content.db` 不会自动删除，须按[保留期](日志与可观测性规范.md#容器与存储)另行管理。
 
 清单没有 `X-Trace-Viewer: bearer` 时，调试台不开放正文查询，日志和概览仍按各自的开关提供。查不到单条记录时先核对采样和请求 ID。若返回 503，查 `tracing.unavailable` 或 `tracing.query_failed`。出现 `tracing.export_failed` 时本批记录可能缺失。直接调用 Python 组件没有 HTTP 请求 ID，可在已开启查看的服务中按追踪 ID 查询[用量](日志与可观测性规范.md#内容级追踪)。
 
@@ -1084,6 +1085,8 @@ uv run python -m tests migration --port 18777 --compare before --get /api/v1/cat
 ### 多服务代理与上传大小
 
 首页为 `/`，业务页面放在 `/app/`，平台页面使用 `/console/`，静态资源沿用 `/home/`，Nginx 的请求体上限为 1 MiB。需要独立站点时先确定不冲突的路径前缀，在该站点配置资源基址、路由回退、登录回跳和鉴权。静态页面回退只作用于该站点，接口仍应返回真实的错误码。网关转发不能替代后端鉴权。
+
+主后端使用 `API_PROXY_TARGET`。额外服务只分配具体业务前缀，不要覆盖 `/api` 或[保留路径](../README.md#agent-id)。同一方法下，固定路径要先于能匹配它的参数路径登记，详见[普通 API](../backend/README.md#普通-api)。
 
 假设已有一个附件服务，开发时在 `frontend/.env` 设置 `API_PROXY_ROUTES={"/api/files":"http://127.0.0.1:7788"}`。部署时只在接入项目中将路由目录只读挂载到 `/etc/nginx/agno-routes`，例如给 Compose 的 `services.agent.volumes` 增加 `./deploy/routes:/etc/nginx/agno-routes:ro`。在该目录创建 `files.conf`，把 `files:7788` 换成容器能访问的可信服务。
 

@@ -678,6 +678,8 @@ def test_report_cli_is_read_only_without_traces(options, monkeypatch, capsys):
         "items": [],
         "has_more": False,
     }
+    trace_report.main(["--profile", "dev", "--protocol", "http"])
+    assert json.loads(capsys.readouterr().out) == {"runs": 0, "entries": []}
     assert not path.parent.exists()
     path.parent.mkdir(parents=True)
     path.touch()

@@ -22,6 +22,7 @@ const clock = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 
 const when = (time: string) => clock.format(new Date(time))
 const ratio = (ok: number, runs: number) => runs ? Math.round(ok / runs * 1000) / 10 + '%' : '—'
 const utcDay = (time: string) => new Date(time).toISOString().slice(0, 10)
+const finishDay = (root: Timeline[number]) => utcDay(root.end_time ?? root.start_time)
 const stageName = (row: Overview['stages'][number] | Timeline[number]) =>
   row.model_id ? '模型 · ' + row.model_id : row.skill_name ? 'Skill · ' + row.skill_name : row.tool_name ? '工具 · ' + row.tool_name
     : row.step_name ? '步骤 · ' + row.step_name : row.name
@@ -33,8 +34,14 @@ async function load(location: Observation, token: string, signal: AbortSignal) {
   if (view === 'logs') {
     if (day) params.set('date', day)
     if (id) params.set('correlation_id', id)
+    if (trace) params.set('trace_id', trace)
     if (cursor) params.set('cursor', cursor)
-    return { type: 'logs' as const, data: await getLogs(params, token, signal) }
+    const data = await getLogs(params, token, signal)
+    if ((day && data.date !== day) || data.items.some(row =>
+      (trace && row.trace_id !== trace) || (id && row.correlation_id !== id))) {
+      throw new TraceError('返回的日志与查询条件不符', 'invalid')
+    }
+    return { type: 'logs' as const, data }
   }
   if (trace) params.set('trace_id', trace)
   else if (id) params.set('correlation_id', id)
@@ -89,7 +96,7 @@ export function Diagnostics(props: Props) {
         setResult(response)
         const root = response.type === 'timeline' && response.data.find(s => !s.parent_span_id)
         if (root) link({ from: location, target: { ...location, trace: root.trace_id, id: root.correlation_id,
-          day: location.day ?? utcDay(root.start_time) } })
+          day: location.day ?? finishDay(root) } })
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return
@@ -117,6 +124,7 @@ export function Diagnostics(props: Props) {
           return
         }
         go({ view: location.view, hours, id: id || undefined,
+          trace: logView && id === (location.id ?? '') ? location.trace : undefined,
           day: logView ? String(fields.get('date')) : undefined })
       }}>
         {logView ? <Input aria-label="日志日期 UTC" className="log-date" type="date" name="date" required
@@ -208,6 +216,10 @@ function LogRows({ data, location, go, overview }: Props & { data: Awaited<Retur
     <section className="panel evidence" aria-label="原始日志">
       <div className="log-heading">
         <h2>{date} UTC · 本页 {items.length} 条</h2>
+        {location.trace && <Tag>仅本次调用 · {location.trace.slice(0, 8)}</Tag>}
+        {location.trace && <Button size="small" onClick={() => go({ view: 'logs', day: date, id: location.id })}>
+          {location.id ? '同一请求 ID 的全部日志' : '查看当天全部日志'}
+        </Button>}
         {probes > 0 && <Checkbox checked={includeProbes} onChange={event => setIncludeProbes(event.target.checked)}>
           显示成功的探活与诊断查询（{probes}）</Checkbox>}
       </div>
@@ -313,6 +325,8 @@ function Waterfall({ spans, go, location, logs, content }: Props & { spans: Time
   if (!root) return <Alert showIcon type="warning" title="根运行尚未写入，请稍后刷新" />
   const scale = Math.max(root.duration_ms ?? 0, 1)
   const id = root.correlation_id
+  const startDay = utcDay(root.start_time)
+  const endDay = finishDay(root)
   const models = spans.filter(s => s.name === 'model.finished')
   const complete = models.length > 0 && models.length === root.model_calls && models.every(s => s.duration_ms != null)
   const modelTime = complete ? models.reduce((sum, s) => sum + (s.duration_ms ?? 0), 0) : undefined
@@ -330,8 +344,9 @@ function Waterfall({ spans, go, location, logs, content }: Props & { spans: Time
         {root.outcome && <Tag color={root.outcome === 'success' ? 'success' : 'error'}>{traceOutcomeNames[root.outcome]}</Tag>}
         {root.error_code && <code>{root.error_code}</code>}
         <Typography.Text copyable={{ text: link }}>复制链接</Typography.Text>
-        {logs && id && <Button onClick={() => go({ view: 'logs', id, trace: root.trace_id,
-          day: location.day || utcDay(root.start_time) })}>查请求日志</Button>}
+        {logs && id && <Button onClick={() => go({ view: 'logs', id, trace: root.trace_id, day: endDay })}>查请求日志</Button>}
+        {logs && id && startDay !== endDay && <Button
+          onClick={() => go({ view: 'logs', id, trace: root.trace_id, day: startDay })}>查开始日日志</Button>}
         {content && root.entry_kind !== 'api' &&
           <Button onClick={() => go({ view: 'content', id, trace: root.trace_id })}>查内容追踪</Button>}
       </div>
@@ -340,7 +355,8 @@ function Waterfall({ spans, go, location, logs, content }: Props & { spans: Time
         <span>追踪 ID <Typography.Text copyable>{root.trace_id}</Typography.Text></span>
       </div>
       <p className="muted">{when(root.start_time)} · {root.protocol} · 构建 {root.revision ?? '—'} · 配置 {root.config_revision ?? '—'}
-        {location.id && !location.trace && ' · 请求 ID 对应的最近一次运行'}</p>
+        {location.id && !location.trace && ' · 请求 ID 对应的最近一次运行'}
+        {startDay !== endDay && ' · 跨 UTC 日期，默认查看结束日的日志'}</p>
       <dl className="metrics">{metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? '—'}</dd></div>)}</dl>
       <p>模型调用 {root.model_calls ?? '—'} 轮 · 工具执行 {root.tool_calls ?? '—'} 次 · 超限拒绝 {root.tool_limit_rejections ?? '—'} 次
         {' · '}完整上报用量 {root.metered_calls ?? '—'} 轮</p>

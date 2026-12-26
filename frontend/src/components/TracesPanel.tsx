@@ -256,10 +256,10 @@ function TraceBrowser({ token, location, go, lock, serviceToken, link }: Pick<Pr
   }, [page, limit, status, range, revision, token, lock])
 
   useEffect(() => {
-    if (!selected) return
-    const controller = new AbortController()
     setDetail({})
     setNodeId(undefined)
+    if (!selected) return
+    const controller = new AbortController()
     getTrace(selected, token, controller.signal)
       .then(async (trace) => {
         if (controller.signal.aborted) return
@@ -270,7 +270,7 @@ function TraceBrowser({ token, location, go, lock, serviceToken, link }: Pick<Pr
           if (usage && usage.trace_id !== selected) throw new TraceError('返回的用量标识不符', 'invalid')
           setDetail({ trace, usage })
           link({ from: location, target: { view: 'content', trace: selected, id: usage?.correlation_id ?? location.id,
-            day: new Date(trace.start_time).toISOString().slice(0, 10) } })
+            day: new Date(trace.end_time).toISOString().slice(0, 10) } })
         } catch (error) {
           if (controller.signal.aborted) return
           if (error instanceof Unauthorized) lock(error.message)
@@ -284,7 +284,7 @@ function TraceBrowser({ token, location, go, lock, serviceToken, link }: Pick<Pr
           ? '该调用未采集内容或记录已清理，可返回元数据查看时间轴。' : explain(error) })
       })
     return () => controller.abort()
-  }, [selected, token, lock, location, link])
+  }, [selected, token, lock, location, link, revision])
 
   // 运行诊断、手动查找和点击列表共用一次选择。迟到的查找不能覆盖用户的新选择。
   const pending = useRef<AbortController | null>(null)

@@ -27,16 +27,15 @@ export function readPage(url: URL): Page {
   const params = url.searchParams
   const request = params.get('correlation_id')
   const id = request && validRequestId(request, '') ? request : undefined
+  const key = params.get('trace_id')
+  const selected = key && traceId.test(key) ? key : undefined
   if (path === pages.logs[0]) {
     const day = params.get('date') ?? ''
     const cursor = params.get('cursor') ?? ''
-    return { view: 'logs', id, day: /^\d{4}-\d\d-\d\d$/.test(day) ? day : undefined,
+    return { view: 'logs', id, trace: selected, day: /^\d{4}-\d\d-\d\d$/.test(day) ? day : undefined,
       cursor: /^\d{1,9}-\d{1,10}$/.test(cursor) ? cursor : undefined }
   }
-  if (path === pages.content[0]) {
-    const trace = params.get('trace_id') ?? ''
-    return { view: 'content', id, trace: traceId.test(trace) ? trace : undefined }
-  }
+  if (path === pages.content[0]) return { view: 'content', id, trace: selected }
   const base = pages.overview[0]
   const trace = path.startsWith(base + '/') ? path.slice(base.length + 1) : ''
   if (path !== base && !traceId.test(trace)) return 'missing'
@@ -59,7 +58,7 @@ export function pagePath(page: Exclude<Page, 'missing'>) {
     if (trace && traceId.test(trace)) path += '/' + trace
     if (hours) query.set('hours', String(hours))
   }
-  if (view === 'content' && trace && traceId.test(trace)) query.set('trace_id', trace)
+  if (view !== 'overview' && trace && traceId.test(trace)) query.set('trace_id', trace)
   return path + (query.size ? '?' + query : '')
 }
 

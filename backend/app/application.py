@@ -54,9 +54,10 @@ def _hide_unavailable_routes(app: FastAPI, agent_os: AgentOS, *, pages: bool) ->
 
 
 def _check_routes(app: FastAPI) -> None:
-    """所有路由完成登记后检查同方法同路径冲突和 OpenAPI 操作名。"""
+    """所有路由完成登记后检查路径冲突、不可达的固定 API 和 OpenAPI 操作名。"""
     seen = set()
     operations = set()
+    dynamic: list[APIRoute] = []
     for route in app.routes:
         if not isinstance(route, APIRoute):
             continue
@@ -70,6 +71,18 @@ def _check_routes(app: FastAPI) -> None:
             if (method, path) in seen:
                 raise StartupError("ENTRY_ROUTE_CONFLICT", f"重复的接口 · {method} {route.path}")
             seen.add((method, path))
+        if route.path.startswith("/api/"):
+            # FastAPI 按登记顺序匹配。使用已有转换器，只拒绝确定不可达的固定路径。
+            if route.param_convertors:
+                dynamic.append(route)
+            else:
+                for earlier in dynamic:
+                    overlap = earlier.methods & route.methods
+                    if overlap and earlier.path_regex.fullmatch(route.path):
+                        raise StartupError(
+                            "ENTRY_ROUTE_CONFLICT",
+                            f"{min(overlap)} {route.path} 被 {earlier.path} 遮挡，请先登记固定路径",
+                        )
         if route.include_in_schema:
             if route.unique_id in operations:
                 raise StartupError(
@@ -90,21 +103,23 @@ def create_app(settings: Settings) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        _check_routes(app)
         fields = {
             "environment": settings.profile,
             "provider": settings.model_provider,
             **settings.revisions,
         }
         log_event("service.starting", **fields)
+        failure = "ENTRY_ROUTE_CONFLICT"
         try:
+            _check_routes(app)
             if settings.profile == "prod":
+                failure = "MODEL_PROBE_FAILED"
                 await check_model_access(settings)
         except Exception:
             log_event(
                 "service.start_failed",
                 level=logging.ERROR,
-                error_code="MODEL_PROBE_FAILED",
+                error_code=failure,
                 **fields,
             )
             raise

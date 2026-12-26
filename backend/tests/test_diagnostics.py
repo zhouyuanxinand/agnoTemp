@@ -102,6 +102,9 @@ async def test_http_root_direct_model_internal_agent_and_failures(
                 root, *children = spans
                 assert root["entry_id"] == "POST /api/items/{item_id}"
                 assert root["name"] == "http.request" and root["outcome"] == outcome
+                assert root["end_time"] == next(
+                    r["end_time"] for r in overview["items"] if r["trace_id"] == root["trace_id"]
+                )
                 assert root["entry_kind"] == "api" and root["protocol"] == "http"
                 assert root["model_calls"] == len(children) == calls
                 assert [s["model_round"] for s in children] == list(range(1, calls + 1))
@@ -116,6 +119,14 @@ async def test_http_root_direct_model_internal_agent_and_failures(
                 assert {json.loads(r["line"])["trace_id"] for r in rows} == {root["trace_id"]}
                 assert "private-" not in json.dumps([rows, spans])
             assert (await client.get(OVERVIEW, headers=AUTH)).json()["runs"] == 2
+            trace = overview["items"][0]
+            exact = await client.get(LOGS, headers=AUTH, params={"trace_id": trace["trace_id"]})
+            assert {json.loads(r["line"])["trace_id"] for r in exact.json()["items"]} == {
+                trace["trace_id"]
+            }
+            assert (
+                await client.get(LOGS, headers=AUTH, params={"trace_id": "bad"})
+            ).status_code == 422
     finally:
         file_log.reset(token)
 
@@ -135,7 +146,8 @@ def test_daily_rotation_resumes_by_numeric_index_and_utf8_size(tmp_path):
     assert (tmp_path / "2026-03-02-0.log").read_bytes() == "新\n".encode()
 
 
-def test_log_cursor_across_chunks_files_and_new_writes(tmp_path):
+@pytest.mark.parametrize("trace_id", [None, "a" * 32])
+def test_log_cursor_across_chunks_files_and_new_writes(tmp_path, trace_id):
     day = datetime.fromisoformat("2026-03-02").date()
     row = dict(
         service=project["name"],
@@ -144,7 +156,7 @@ def test_log_cursor_across_chunks_files_and_new_writes(tmp_path):
         timestamp="2026-03-02T18:10:02.321+00:00",
         level="INFO",
         event="http.request.completed",
-        trace_id=None,
+        trace_id=trace_id,
         span_id=None,
         task_id=None,
         route="/api/入口",
@@ -156,15 +168,22 @@ def test_log_cursor_across_chunks_files_and_new_writes(tmp_path):
     ]
     older, current = [tmp_path / f"{day}-{index}.log" for index in (9, 10)]
     older.write_bytes(("\n".join(lines[:40]) + "\n").encode())
-    current.write_bytes(
-        ("\n".join(lines[40:] + [lines[-1].replace("req-1", "req-10")]) + "\n").encode()
-    )
+    newer = [lines[-1].replace("req-1", "req-10")]
+    if trace_id:
+        # 同一请求 ID 下的其他调用占满一个读取块，翻页仍只返回所选追踪。
+        newer.extend([lines[-1].replace(trace_id, "b" * 32)] * 300)
+    current.write_bytes(("\n".join(lines[40:] + newer) + "\n").encode())
     assert current.stat().st_size > 65536
     result = []
     cursor = None
     for size in (100, 100, 100, 60):
         page = read_logs(
-            tmp_path, day, correlation_id="req-1", cursor=cursor, allowed=is_application_log
+            tmp_path,
+            day,
+            correlation_id="req-1",
+            trace_id=trace_id,
+            cursor=cursor,
+            allowed=is_application_log,
         )
         assert len(page["items"]) == size
         result.extend(item["line"] for item in page["items"])

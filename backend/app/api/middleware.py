@@ -28,7 +28,7 @@ from app.core.tracing import finish_span, start_run
 from app.harness.execution import RunStats, require_foreground
 
 from .control import begin_run
-from .traces import LOGS, OVERVIEW, TIMELINE
+from .traces import LOGS, OVERVIEW, SUMMARIES, TIMELINE
 
 
 def checked_text(content: object) -> str:
@@ -125,6 +125,7 @@ class RequestMiddleware:
             OVERVIEW: settings.show_overview,
             TIMELINE: settings.show_overview,
             LOGS: settings.show_logs,
+            SUMMARIES: self.viewer,
         }
         self.dashboard_origins = settings.trace_dashboard_origins if self.viewer else ()
         self.dashboard = CORSMiddleware(
