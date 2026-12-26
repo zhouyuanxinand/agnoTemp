@@ -64,6 +64,12 @@ def discover(root):
         ("请帮忙校验工具注册", True),
         ("翻译“工具绑定”", False),
         ("别跑离线自检，只需解释工具绑定", False),
+        ("刚改了工具绑定，请勿执行自检", False),
+        ("不要部署，只跑离线自检", True),
+        ("自检按钮的颜色改成蓝色", False),
+        ("工具绑定无需调整，请运行离线自检", True),
+        ("运行自检后解释失败原因", True),
+        ("自检一下用英语怎么讲", False),
     ]
     for prompt, expected in cases:
         assert tags(prompt) == ({DEV} if expected else set())

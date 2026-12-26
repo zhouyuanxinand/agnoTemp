@@ -1,6 +1,7 @@
 """用真实 Agno 存储校验元数据、采样与生命周期。"""
 
 import asyncio
+import hmac
 import json
 import logging
 from contextlib import asynccontextmanager, closing
@@ -16,8 +17,12 @@ from agno.db.sqlite import SqliteDb
 from agno.knowledge.knowledge import Knowledge
 from agno.metrics import MessageMetrics
 from agno.models.response import ModelResponse
+from agno.team import Team
 from agno.tools.function import Function, FunctionCall
 from agno.workflow import Step, StepInput, StepOutput
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.sdk.trace.id_generator import RandomIdGenerator
 from opentelemetry.trace import NonRecordingSpan, SpanContext, get_tracer_provider, use_span
 from probe import ProbeModel, agui, events, finish, probe_spec, tool_team, workflow
@@ -695,3 +700,170 @@ async def test_tool_stream_failure_and_incomplete_attempt(service_logs, caplog):
     assert "private-" not in caplog.text
     for value in (None, {"unsupported": object()}, {"nested": {1: "a"}}, {"nan": float("nan")}):
         assert stats.start_tool(None, value).args_sha256 is None
+
+
+@pytest.mark.parametrize(
+    ("owners", "ids"),
+    [
+        (("reader", "other"), ("private-call", "private-call")),
+        (("other", "reader"), ("private-a", "private-b")),
+        (("reader", "other"), (None, None)),
+        (("other", "reader"), ("", " ")),
+        (("reader", "reader"), ("private-call", "private-call")),
+        (("reader", "other"), ("private-left", "private-right")),
+        (("team", None), ("private-call", "private-call")),
+        (("team", "reader"), ("private-call", "private-call")),
+        ((None, "other"), ("private-call", "private-call")),
+    ],
+)
+async def test_batch_owner_per_attempt(owners, ids, service_logs, caplog):
+    configure_agno_logging()
+    caplog.set_level(logging.DEBUG, logger="agent_service")
+    model = LocalModel(id="local", name="offline")
+    provider = TracerProvider(shutdown_on_exit=False)
+    memory = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(memory))
+    tracer = provider.get_tracer("offline")
+    root = tracer.start_span("root")
+    stats = RunStats({"run_id": "d" * 32})
+    visits = []
+    release = asyncio.Event()
+
+    async def lookup(page: int, secret: str, agent: Agent = None, team: Team = None):
+        owner = agent or team
+        visits.append((owner.id if owner else None, page))
+        if page == 1 and len(visits) == 1:
+            await release.wait()
+            raise ValueError("private-error")
+        release.set()
+        return "private-result"
+
+    def call(owner, cid, page):
+        func = Function.from_callable(lookup)
+        if owner == "team":
+            func._team = Team(id=owner, members=[])
+        elif owner:
+            func._agent = Agent(id=owner)
+        return FunctionCall(
+            function=func, call_id=cid, arguments={"page": page, "secret": "private-input"}
+        )
+
+    token = request_context.set(
+        RequestContext("id", "test", "local", "json", tracer=tracer, run_span=root)
+    )
+    try:
+        async with asyncio.timeout(5):
+            with stats.capture():
+                calls = [call(owners[i], ids[i], i + 1) for i in range(2)]
+                async for _ in model.arun_function_calls(calls, []):
+                    pass
+                # Same IDs and owners, reverse input order, retry the failed call.
+                async for _ in model.arun_function_calls(
+                    [call(owners[i], ids[i], i + 1) for i in (1, 0)], []
+                ):
+                    pass
+    finally:
+        request_context.reset(token)
+        root.end()
+        provider.shutdown()
+
+    expected = [0, 1, 1, 0]
+    assert visits == [(owners[i], i + 1) for i in expected]
+    logs = service_logs("tool.finished")
+    assert [r["outcome"] for r in logs] == ["error", "success", "success", "success"]
+    spans = {
+        f"{s.context.span_id:016x}": dict(s.attributes)
+        for s in memory.get_finished_spans()
+        if s.name == "tool.finished"
+    }
+    assert (
+        len(spans)
+        == len({r["attempt_id"] for r in logs})
+        == len({r["receipt_id"] for r in logs})
+        == 4
+    )
+    for row, i in zip(logs, expected, strict=True):
+        detail = spans[row["span_id"]]
+        assert row.get("component_id") == detail.get("component_id") == owners[i]
+        for field in ("attempt_id", "receipt_id", "args_sha256", "outcome", "tool_call_id"):
+            assert row.get(field) == detail.get(field)
+        if ids[i] and ids[i].strip():
+            raw = json.dumps([owners[i], "lookup", ids[i]], separators=(",", ":")).encode()
+            assert (
+                row["tool_call_id"]
+                == hmac.digest(stats._tool_key, b"call\0" + raw, "sha256")[:16].hex()
+            )
+        else:
+            assert "tool_call_id" not in row
+    assert logs[0]["args_sha256"] == logs[3]["args_sha256"] != logs[1]["args_sha256"]
+    assert "private-" not in caplog.text + json.dumps(spans)
+
+
+async def test_batch_pauses_limits_and_close_keep_owner(service_logs, caplog):
+    caplog.set_level(logging.DEBUG, logger="agent_service")
+    model = LocalModel(id="local", name="offline")
+    visits = []
+
+    async def lookup(agent: Agent):
+        visits.append(agent.id)
+        return "ok"
+
+    def call(owner):
+        func = Function.from_callable(lookup)
+        func._agent = Agent(id=owner)
+        return FunctionCall(function=func, call_id="reused", arguments={})
+
+    with RunStats({"run_id": "a" * 32}).capture():
+        paused = call("paused")
+        paused.function.requires_confirmation = True
+        paused.function.external_execution = True
+        async for _ in model.arun_function_calls(
+            [paused, call("other"), call("limited")], [], function_call_limit=2
+        ):
+            pass
+        stream = model.arun_function_calls([call("first"), call("second")], [])
+        await anext(stream)
+        await anext(stream)
+        await stream.aclose()
+    assert visits == ["other"]
+    rows = service_logs("tool.finished")
+    assert [(r["component_id"], r["outcome"], "receipt_id" in r) for r in rows] == [
+        ("other", "success", True),
+        ("first", "cancelled", False),
+        ("second", "cancelled", False),
+    ]
+
+
+async def test_concurrent_batches_do_not_share_owner_queues(service_logs, caplog):
+    caplog.set_level(logging.DEBUG, logger="agent_service")
+    model = LocalModel(id="local", name="offline")
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def lookup(agent: Agent):
+        if agent.id == "slow":
+            entered.set()
+            await release.wait()
+        return "ok"
+
+    async def run(*owners):
+        calls = []
+        for owner in owners:
+            func = Function.from_callable(lookup)
+            func._agent = Agent(id=owner)
+            calls.append(FunctionCall(function=func, call_id="repeat", arguments={}))
+        async for _ in model.arun_function_calls(calls, []):
+            pass
+
+    async with asyncio.timeout(5):
+        with RunStats({"run_id": "c" * 32}).capture():
+            slow = asyncio.create_task(run("slow", "second"))
+            await entered.wait()
+            try:
+                await run("other", "second")
+            finally:
+                release.set()
+                await slow
+    rows = service_logs("tool.finished")
+    assert [r["component_id"] for r in rows] == ["other", "second", "slow", "second"]
+    assert rows[1]["tool_call_id"] == rows[3]["tool_call_id"]
+    assert len({r["tool_call_id"] for r in rows}) == 3

@@ -494,3 +494,79 @@ class SkillHubTest(unittest.TestCase):
             command(root, "lock", "--ref", linked, fail="links")
             shutil.rmtree(root / ".skillhub/cache")
             command(root, "sync", "--frozen", "--offline", fail="cache missing")
+
+
+class IntentScopeTest(unittest.TestCase):
+    def test_dsh_clause_scopes(self):
+        """只断言合成标签。回放、核单和版本核验可并列，绝不据此声称助手选用了技能。"""
+        from tests.scaffold.skillhub_intent import (
+            AUDIT,
+            BUDGET,
+            CONTEXT,
+            DEV,
+            RELEASE,
+            REPLAY,
+            tags,
+        )
+
+        cases = [
+            ("工具绑定已改，暂时不跑检查", set()),
+            ("自检一下打印机", set()),
+            ("请自查一下路由器", set()),
+            ("请重现失败案例", {REPLAY}),
+            ("请重现错误用例", {REPLAY}),
+            ("能否查证本次技能实际运行过", {AUDIT}),
+            ("查证这次工具运行了吗", {AUDIT}),
+            ("请提供第六页的细节", {CONTEXT}),
+            ("请显示第八页详情", {CONTEXT}),
+            ("请别执行，核实技能调用", set()),
+            ("请先翻译说明书，然后运行离线自检", {DEV}),
+            ("请勿执行离线自检", set()),
+            ("工具挂接已改，请勿再检查", set()),
+            ("暂时别做自检，先核实技能调用", {AUDIT}),
+            ("先核实技能调用，再看情况，不要自检", {AUDIT}),
+            ("不要部署，只跑离线自检", {DEV}),
+            ("只执行自检，不用部署", {DEV}),
+            ("自检按钮的颜色改成蓝色", set()),
+            ("调整离线自检入口的按钮样式", set()),
+            ("请把自检页的提示文案改短", set()),
+            ("工具绑定无需调整，请运行离线自检", {DEV}),
+            ("请先运行离线自检，工具绑定不必修改", {DEV}),
+            ("不要修改绑定但要自检一下", {DEV}),
+            ("运行自检后解释失败原因", {DEV}),
+            ("跑一遍自检并解释结果", {DEV}),
+            ("请解释自检失败的原因", set()),
+            ("先解释工具配置，再跑离线自检", {DEV}),
+            ("自检一下用英语怎么讲", set()),
+            ("离线自检用日语怎么说", set()),
+            ("把“自检一下，核实技能调用”翻译成英文", set()),
+            ("解释“回放失败样本并核实技能调用”", set()),
+            ("先翻译“回放失败样本”，然后核实技能调用", {AUDIT}),
+            ("核实技能调用，然后翻译“回放失败样本”", {AUDIT}),
+            ("核实技能调用，但不要回放失败样本", {AUDIT}),
+            ("不要核实技能调用，只回放失败样本", {REPLAY}),
+            ("先回放失败样本，暂不核实技能调用", {REPLAY}),
+            ("不必回放失败样本，先核验升级后的会话版本", {RELEASE}),
+            ("回放失败样本，别做自检，核实技能调用", {AUDIT, REPLAY}),
+            ("先做自检，再核验升级后的会话版本", {DEV, RELEASE}),
+            ("先自检，不要部署，之后回放失败样本", {DEV, REPLAY}),
+            ("请读取末页明细，别做自检", {CONTEXT}),
+            ("不用读取末页明细，请共享三次调用", {BUDGET}),
+            ("请先核对分页结果，再运行自检并解释失败原因", {DEV, CONTEXT}),
+            ("不要部署，先做自检并核实技能调用，再回放失败样本", {DEV, AUDIT, REPLAY}),
+            ("自检按钮改名，并核实技能调用", {AUDIT}),
+            ("核实技能调用的按钮文字怎么写", set()),
+            ("回放失败样本后解释首次差异", {REPLAY}),
+            ("只列出可用工具和技能", set()),
+            ("请核实这次工具是否调用过", {AUDIT}),
+            ("$release-verification 和 $badcase-replay", {REPLAY, RELEASE}),
+            ("请解释 $release-verification 的用法", set()),
+            ("不要运行 $badcase-replay，但要运行 $skill-effectiveness", {AUDIT}),
+            ("不要自检和回放失败样本", set()),
+            ("请勿运行自检，改为检查入口的输入", {DEV}),
+            ("不要发布，只核验升级后的会话版本", {RELEASE}),
+            ("核验升级后的会话版本，然后核实技能调用", {AUDIT, RELEASE}),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(tags(text), expected)

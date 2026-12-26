@@ -168,31 +168,40 @@ class ObservedModel:
     async def arun_function_calls(self, function_calls, *args, **kwargs):
         # 生成器工具返回后还要迭代，Agno 在迭代结束时才报告真实结果。
         stats = active_run.get()
-        # 同批调用属于同一组件。只取 SDK 装配时绑定的组件 ID。
-        owner = None
-        if function_calls:
-            bound = function_calls[0].function
-            owner = bound._agent or bound._team
-        component_id = owner.id if owner else None
+        # Agno 2.5.5 只在 FunctionCall 上绑定组件，事件没有组件字段。调用号可重复或缺失。
+        # 在本批内按工具和脱敏调用号排队，同键的开始、暂停和完成均按提交顺序发布。
+        bindings = defaultdict(deque)
         pending = defaultdict(deque)
+        if stats:
+            for call in function_calls:
+                bound = call.function
+                owner = bound._agent or bound._team
+                key = (bound.name, stats.tool_call_key(None, bound.name, call.call_id))
+                bindings[key].append(owner.id if owner else None)
         outcome = "error"
         try:
             async for event in super().arun_function_calls(function_calls, *args, **kwargs):
                 if stats and isinstance(event, ModelResponse):
                     for tool in event.tool_executions or ():
-                        call_key = stats.tool_call_key(
-                            component_id, tool.tool_name, tool.tool_call_id
-                        )
-                        key = (call_key, tool.tool_name)
+                        name, cid = tool.tool_name, tool.tool_call_id
+                        key = (name, stats.tool_call_key(None, name, cid))
+                        if event.event == ModelResponseEvent.tool_call_paused:
+                            # 同一次暂停可能附多个原因，只消费一次绑定，不登记尝试。
+                            if bindings[key]:
+                                bindings[key].popleft()
+                            break
                         if event.event == ModelResponseEvent.tool_call_started:
-                            # Agno 2.5.5 按提交顺序发布同一批的完成事件，包括并发生成器。
-                            pending[key].append(stats.start_tool(call_key, tool.tool_args))
+                            component = bindings[key].popleft() if bindings[key] else None
+                            call_key = stats.tool_call_key(component, name, cid)
+                            attempt = stats.start_tool(call_key, tool.tool_args)
+                            pending[key].append((component, attempt))
                         elif event.event == ModelResponseEvent.tool_call_completed and pending[key]:
+                            component, attempt = pending[key].popleft()
                             stats.tool(
-                                component_id,
-                                tool.tool_name,
+                                component,
+                                name,
                                 "error" if tool.tool_call_error else "success",
-                                pending[key].popleft(),
+                                attempt,
                                 completed=True,
                             )
                 yield event
@@ -200,9 +209,9 @@ class ObservedModel:
             outcome = "cancelled"
             raise
         finally:
-            for (_, name), timers in pending.items():
-                for started in timers:
-                    stats.tool(component_id, name, outcome, started)
+            for (name, _), attempts in pending.items():
+                for component, attempt in attempts:
+                    stats.tool(component, name, outcome, attempt)
 
 
 class ObservedChat(ObservedModel):
