@@ -84,6 +84,8 @@ AG-UI 首尾事件必须与请求中的 `runId`、`threadId` 一致，分片须�
 | 页面样式 | [styles/workbench.css](src/styles/workbench.css) | 响应式布局、长文本与业务结果样式 |
 | 测试 | [tests/](tests) | 流式字节边界、服务契约、组件交互及真实后端联调 |
 
+主色、正文、次要文字与边框在 [theme.ts](src/app/theme.ts) 配置。工作台在 Ant Design 的 `App` 作用域中直接引用对应的 `--ant-color-*` 变量。调整主题时一起检查控件、空状态、运行视图和追踪页的计算样式。
+
 `GET /api/v1/catalog` 是调试台入口来源。后端[注册](../backend/app/registry.py)后重启并刷新入口即可运行。通用页面初始正文为空，手动填入正文后可运行并查看 JSON 对象。Agent 和 Team 支持 AG-UI，Workflow 支持步骤 SSE。HTTP JSON 与 Workflow 步骤流可在「附加参数」中输入额外字段，正文通过主输入框填写。调试台校验附加参数和两种响应中的嵌套数值，拒绝绝对值超过 `Number.MAX_SAFE_INTEGER`（`9007199254740991`）的数字。长编号在前后端都声明为字符串，在 JSON 中加双引号。
 
 需要专用视图时，按[手册](../documents/Agent开发操作手册.md#前端开发)默认导出 `defineAgent(...)`，文件名或目录名与 ID 一致。`order` 越小越靠前，默认 100，同值沿用服务端顺序。更新前端代码后重启 Vite 或重新构建页面。悬停在入口上可查看 ID，同名入口会直接显示「名称 · ID」。

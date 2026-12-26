@@ -110,7 +110,8 @@ def diagnostics_router(settings: Settings, *, has_entries: bool) -> APIRouter:
                     day or datetime.now(UTC).date(),
                     correlation_id=correlation_id,
                     cursor=cursor,
-                    allowed=is_application_log,
+                    allowed=lambda row: is_application_log(row)
+                    and row["environment"] == settings.profile,
                 )
             except OSError:
                 raise HTTPException(503, "日志文件暂时不可读") from None

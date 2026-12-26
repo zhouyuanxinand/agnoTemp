@@ -9,6 +9,7 @@ import tomllib
 import unittest
 import zipfile
 from pathlib import Path
+from threading import Timer
 from unittest.mock import patch
 
 from scripts.new_service import ROOT, create_service, sources
@@ -638,9 +639,59 @@ class TemplateTest(unittest.TestCase):
             self.assertIn(f"name: {skill}", header.splitlines())
             self.assertRegex(header, r"(?m)^description:[ \t]+\S", skill)
             metadata = (folder / "agents/openai.yaml").read_text(encoding="utf-8")
+            self.assertRegex(metadata, r"(?m)^interface:\s*$", skill)
             self.assertRegex(metadata, r"(?m)^ +display_name:[ \t]+\S", skill)
+            self.assertRegex(metadata, r"(?m)^ +short_description:[ \t]+\S", skill)
             self.assertIn(f"${skill}", metadata)
+            self.assertRegex(metadata, rf"(?m)^ +default_prompt:.*\${skill}\b", skill)
+            # 仓库技能不限制客户端。无效的 products 枚举会使 Codex 忽略整份元数据。
+            self.assertNotRegex(metadata, r"(?m)^\s*products\s*:", skill)
             self.assertNotRegex(metadata, r"allow_implicit_invocation:\s*false\b", skill)
+
+    def test_codex_skill_discovery(self):
+        """本机可选检查。只查技能列表，不启动对话或提交模型请求。"""
+        codex = shutil.which("codex")
+        if not codex or not (ROOT / ".git").exists():
+            self.skipTest("需要 Codex CLI 和已初始化的 Git 工作区")
+        client = {"name": "skill_check", "version": "1"}
+        query = {"cwds": [str(ROOT)], "forceReload": True}
+        with subprocess.Popen(
+            [codex, "app-server"],
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+        ) as server:
+            timeout = Timer(30, server.kill)
+            timeout.start()
+            try:
+                for message in (
+                    {"id": 1, "method": "initialize", "params": {"clientInfo": client}},
+                    {"method": "initialized"},
+                    {"id": 2, "method": "skills/list", "params": query},
+                ):
+                    print(json.dumps(message), file=server.stdin, flush=True)
+                for line in server.stdout:
+                    reply = json.loads(line)
+                    if reply.get("id") == 2:
+                        break
+                else:
+                    self.fail("Codex 未返回 skills/list，请核对 CLI 版本和工作区")
+            finally:
+                server.stdin.close()
+                server.wait()
+                timeout.cancel()
+
+        self.assertNotIn("error", reply, "Codex 拒绝了 skills/list 请求，请核对 CLI 版本")
+        [listing] = reply["result"]["data"]
+        local = {Path(s["path"]).resolve(): s for s in listing["skills"] if s["scope"] == "repo"}
+        for name in PROJECT_SKILLS:
+            skill = local.get((ROOT / ".agents/skills" / name / "SKILL.md").resolve())
+            self.assertTrue(skill and skill["enabled"] and skill["name"] == name, name)
+            interface = skill.get("interface") or {}
+            self.assertRegex(interface.get("displayName") or "", r"[\u4e00-\u9fff]", name)
+            self.assertIn(f"${name}", interface.get("defaultPrompt") or "")
 
     def test_standalone_copy_omits_local_data_and_rejects_overwrite(self):
         def inventory(folder):

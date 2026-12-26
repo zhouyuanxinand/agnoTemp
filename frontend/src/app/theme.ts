@@ -1,9 +1,11 @@
 import type { ThemeConfig } from 'antd'
 
+const primary = '#126e61'
+
 export const theme: ThemeConfig = {
   token: {
-    colorPrimary: '#126e61',
-    colorInfo: '#126e61',
+    colorPrimary: primary,
+    colorInfo: primary,
     colorText: '#1d3035',
     colorTextSecondary: '#60727a',
     colorBorder: '#d8e1e3',

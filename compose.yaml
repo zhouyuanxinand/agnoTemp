@@ -9,7 +9,7 @@ services:
     ports:
       - "127.0.0.1:${AGENT_HTTP_PORT:-7777}:80"
     volumes:
-      - ./backend/logs/app:/opt/logs
+      - ./backend/logs/app/${SPRING_PROFILES_ACTIVE-dev}:/opt/logs
     # 在选定文件中显式赋值。裸键和变量引用可能引入宿主终端的模型参数或令牌。
     # OpenAI 兼容接口另加 -f deploy/compose.openai.yaml 只读挂载私有模型文件。
     env_file:

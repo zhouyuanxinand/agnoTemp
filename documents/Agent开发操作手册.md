@@ -44,7 +44,7 @@ git ls-files -- ".agents/skills/*/SKILL.md"
 
 1. 在 Codex 桌面端选择上一步的项目根目录。已有该路径的项目时直接复用，在项目内新建会话。使用 Codex CLI 时从该目录启动 `codex`。
 2. 在桌面端的技能列表中搜索 `Agno`。CLI 可输入 `/skills` 或 `$`。逐项核对[三个技能](../README.md#开发助手技能)的名称或显示名，分别为「Agno 需求分析与架构选型」「Agno 入口开发与运行排障」「Agno 前端选型与视觉规范」。
-3. 如果缺项，检查解压或迁出时是否保留了隐藏目录 `.agents/`，确认技能已启用，再从项目根目录新建会话。若有同名技能，核对来源为本项目的 `.agents/skills/`，无需复制到个人目录。
+3. 如果缺项，检查解压或迁出时是否保留了隐藏目录 `.agents/`，确认技能已启用，再从项目根目录新建会话。若有同名技能，核对来源为本项目的 `.agents/skills/`，无需复制到个人目录。已安装 CLI 的 Git 工作区可运行[本机技能发现检查](../tests/README.md#codex-技能发现检查)，核对显示名和默认提示。该检查不调用模型。
 
 **未建库时请从根目录打开。** 直接打开 `backend/` 或 `frontend/` 可能只加载子目录规范，遗漏根目录的[确认规则](../AGENTS.md#先分析需求再确认方案)和三个开发技能。参见 Codex 的[技能查找范围](https://developers.openai.com/codex/skills/)和[项目指令加载规则](https://developers.openai.com/codex/guides/agents-md/)。
 
@@ -107,14 +107,13 @@ git ls-files -- ".agents/skills/*/SKILL.md"
 
 1. 按[源码来源](#1-确认-git-仓库根目录)完成克隆或建库。使用开发助手时先[核对项目技能](#2-打开项目并核对技能)及[客户端配置](#其他开发助手)。
 2. 准备 Git 2.36 及以上、uv 0.11 及以上、Python 3.13、Node.js 22.22.2 及以上的 22.x 或 24.15.0 及以上的 24.x 和 pnpm（用 `corepack enable pnpm` 启用）。缺少 Python 时用 `uv python install 3.13`。首次查询 pnpm 版本和安装依赖需要网络或已有缓存。若版本不一致或出现 `EPERM`，按[pnpm 版本检查](../frontend/README.md#pnpm-版本检查)处理。容器验收还需要 Docker Linux 引擎和 Compose 2.24.0 及以上。
-3. 在可写的开发终端按[启用保护](../tests/README.md#新克隆启用保护)审阅并启用本地钩子，再从项目根目录执行以下命令。确认工作区干净，保留他人的改动。已在独立功能分支时跳过建分支。
+3. 在项目根目录执行 `uv run python scripts/check_env.py`，按提示[审阅并启用保护](../tests/README.md#新克隆启用保护)。已有自定义钩子时保留原目录，接入两个项目检查。确认工作区状态，保留他人的改动。已在独立功能分支时跳过建分支。
 
    `.githooks/pre-commit` 会拦截强制暂存的本机文件，`.githooks/pre-push` 会核对待推送历史。新克隆需自行启用两者。每次提交前运行 `uv run python scripts/check_artifacts.py` 核对索引。发现日志、数据库或私有配置时停止发布，只处理对应路径，保留本机原件。
 
 ```sh
 git status --short --branch
 git switch -c feature/first-line
-uv run python scripts/check_env.py
 cd backend
 uv sync --locked
 cd ../frontend
@@ -171,6 +170,7 @@ Windows PowerShell 使用 `curl.exe`。默认健康响应包含 `status=ok`、`p
 | --- | --- |
 | 正文第一行「春日计划」，第二行「确定范围」 | `{"line":"春日计划"}` |
 | 正文包含前导空行和一行 `A  B` | 预览和 JSON 都保留 A 和 B 之间的两个空格 |
+| 输入「甲」和「乙」两行，模型返回两行或只返回「乙」 | 拒绝结果。单行且非空也可能选错行 |
 | 正文去除首尾空白后为空或超过 6000 个 Unicode 码点 | JSON、原生表单和 AG-UI 均返回 422，模型不执行 |
 | JSON 请求包含未声明的字段 | HTTP 422，按请求模型核对字段 |
 | 模型未完成或返回不符合契约的数据 | 业务 JSON 和非流式原生表单返回 502。原生流以 `RunError` 结束，AG-UI 以 `RUN_ERROR` 结束 |
@@ -187,6 +187,10 @@ Windows PowerShell 使用 `curl.exe`。默认健康响应包含 `status=ok`、`p
 
 ```python example=agent file=backend/tests/entries/test_first_line.py
 import json
+
+import pytest
+from agno.models.response import ModelResponse
+from probe import agui, events
 
 
 async def test_first_line(client):
@@ -216,17 +220,38 @@ async def test_first_line(client):
 
     stream = await client.post("/agents/first_line/runs", data={"message": text, "stream": "true"})
     assert stream.status_code == 200
-    events = [json.loads(s[5:]) for s in stream.text.splitlines() if s.startswith("data:")]
-    assert events[-1]["event"] == "RunCompleted"
-    assert events[-1]["content"] == response.json()
-    assert all(event["event"] != "RunError" for event in events)
+    frames = events(stream)
+    assert frames[-1]["event"] == "RunCompleted"
+    assert frames[-1]["content"] == response.json()
+    assert all(event["event"] != "RunError" for event in frames)
+
+
+@pytest.mark.parametrize("line", ["甲\n乙", "乙", "甲 乙"])
+async def test_reject_wrong_line(client, monkeypatch, line):
+    from app.agents.first_line.agent import LocalFirstLine
+
+    def wrong_answer(self, **kwargs):
+        return ModelResponse(role="assistant", content=json.dumps({"line": line}))
+
+    monkeypatch.setattr(LocalFirstLine, "invoke", wrong_answer)
+    text = "甲\n乙"
+    native = "/agents/first_line/runs"
+    assert (await client.post("/api/first_line", json={"text": text})).status_code == 502
+    form = {"message": text, "stream": "false"}
+    assert (await client.post(native, data=form)).status_code == 502
+    frames = events(await client.post(native, data={**form, "stream": "true"}))
+    assert frames[-1]["event"] == "RunError"
+    assert all(frame["event"] != "RunCompleted" for frame in frames)
+    frames = events(await client.post("/api/first_line/agui", json=agui(text)))
+    assert frames[-1]["type"] == "RUN_ERROR"
+    assert all(frame["type"] != "RUN_FINISHED" for frame in frames)
 ```
 
-从根目录执行。在未实现功能时，首个断言应显示注册清单中没有 `first_line`。导入错误或工具报错需先处理。
+先从根目录只运行第一个用例。未实现功能时，首个断言应显示注册清单中没有 `first_line`。注册后再运行整个文件。第二个用例用合成响应验证多行、错行和改写正文时的四种失败终态，无需调用云模型。测试替身只放在 `backend/tests/` 中。
 
 ```sh
 cd backend
-uv run --locked pytest -q tests/entries/test_first_line.py
+uv run --locked pytest -q tests/entries/test_first_line.py::test_first_line
 cd ..
 ```
 
@@ -252,7 +277,9 @@ cd ..
 from dataclasses import dataclass
 
 from agno.agent import Agent
+from agno.exceptions import OutputCheckError
 from agno.models.base import Model
+from agno.run.agent import RunOutput
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.factory import AgentSpec, build_structured_agent
@@ -262,7 +289,28 @@ from app.models import LocalModel
 
 class FirstLine(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
-    line: str = Field(min_length=1, description="去除两端空白后的首个非空行")
+    line: str = Field(min_length=1, pattern=r"^[^\r\n]+$", description="首个非空行")
+
+
+def first_line(text: str) -> str:
+    return next((part.strip() for part in text.splitlines() if part.strip()), "")
+
+
+def verify_first_line(run_output: RunOutput) -> None:
+    # 只核对本轮最后一条用户正文，不把原文写入错误消息。
+    messages = reversed(run_output.messages or [])
+    text = next((m.get_content_string() for m in messages if m.role == "user"), "")
+    raw = run_output.content
+    try:
+        result = (
+            FirstLine.model_validate_json(raw)
+            if isinstance(raw, str)
+            else FirstLine.model_validate(raw)
+        )
+    except ValueError:
+        raise OutputCheckError("输出格式不符合首行契约") from None
+    if result.line != first_line(text):
+        raise OutputCheckError("提取结果与首个非空行不一致")
 
 
 @dataclass
@@ -271,24 +319,29 @@ class LocalFirstLine(LocalModel):
     name: str = "Local First Line"
 
     def render(self, text: str) -> FirstLine:
-        line = next((part.strip() for part in text.splitlines() if part.strip()), "")
-        return FirstLine(line=line)
+        return FirstLine(line=first_line(text))
 
 
 def build(model: Model, *, streaming: bool = False) -> Agent:
-    return build_structured_agent(
+    agent = build_structured_agent(
         model,
         agent_id="first_line",
         name="首行提取",
         output_schema=FirstLine,
         streaming=streaming,
     )
+    agent.post_hooks = [verify_first_line]
+    return agent
 
 
 FIRST_LINE = AgentSpec(build, LocalFirstLine, TextRequest, "提取第一个非空行。")
 ```
 
-保留 `min_length=1`。本地校验会拒绝空字符串和纯空白结果。Azure 适配器会在普通和流式请求中移除供应商不接受的 `minLength`，保留字段类型、描述和必填要求。模型返回后仍按 `FirstLine` 校验。
+**结构校验**由 Pydantic 和前端 Zod 拒绝空白、额外字段和跨行结果。Azure 适配器只从发给供应商的 Schema 移除 `minLength`、`pattern` 等限制，返回值仍按 `FirstLine` 校验。
+
+**业务校验**在该入口的 Agno 后置钩子中执行，普通和流式实例都要绑定。按实际进入 Agent 的用户正文核对是否取对行、是否保留内部空格。失败用 `OutputCheckError` 阻止成功终态。使用扩展字段时，以 `to_agent_input()` 映射后的文本为准。只有校验通过且收到成功终态才能使用结果。
+
+**交付验收**用独立编写的预期核对接口和用户看到的内容。其他入口按自己的业务规则验证，公共执行器无需了解首行提取。
 
 ### 注册并复验
 
@@ -340,7 +393,10 @@ it('发现首行提取入口并拒绝无效输出', () => {
   if (!agent) throw new Error('缺少 first_line 入口')
   expect(agent.endpoints).toEqual({ json: '/api/first_line', stream: '/api/first_line/agui' })
   expect(JSON.parse(agent.decode({ line: '春日计划' }).json)).toEqual({ line: '春日计划' })
-  for (const raw of [{}, { line: '  ' }, { line: 42 }, { line: 'A', extra: 1 }]) {
+  for (const raw of [
+    {}, { line: '  ' }, { line: 42 }, { line: 'A', extra: 1 },
+    { line: '甲\n乙' }, { line: '甲\r\n乙' }, { line: '甲\r乙' },
+  ]) {
     expect(() => agent.decode(raw)).toThrow(/响应字段不符合约定/)
   }
 })
@@ -372,7 +428,7 @@ export default defineAgent({
   inputLabel: '多行文本',
   placeholder: '输入一段文字',
   example: '春日计划\r\n确定范围',
-  schema: z.strictObject({ line: z.string().trim().min(1) }),
+  schema: z.strictObject({ line: z.string().trim().min(1).regex(/^[^\r\n]+$/) }),
   Result: ({ value }) => (
     <Typography.Text style={{ whiteSpace: 'pre-wrap' }}>{value.line}</Typography.Text>
   ),
@@ -927,7 +983,7 @@ docker compose -p agent-cloud-check -f compose.yaml -f deploy/compose.openai.yam
 
 本机慢任务可在仓库根执行 `uv run python -m tests platform --port 5173 --run-timeout 45`。只验接口时将 `platform` 换为 `smoke`。等待值按秒设置，需覆盖预期耗时和心跳间隔。该参数只影响[验收等待](../tests/README.md#本机平台验收)，不修改服务端时限、代理或调试台配置。
 
-**从用户侧查原始日志。** 容器内打开 `/opt/logs/{appname}/`，Compose 对应宿主机 `backend/logs/app/{appname}/`。应用名见 `backend/pyproject.toml` 的 `project.name`。按 UTC 日期查找 `yyyy-MM-dd-0.log` 及后续编号，单片 20 MiB。单次请求沿用同一 `correlation_id`，并行任务用 `task_id` 区分。
+**从用户侧查原始日志。** 容器内打开 `/opt/logs/{appname}/`，Compose 对应宿主机 `backend/logs/app/<环境>/{appname}/`。应用名见 `backend/pyproject.toml` 的 `project.name`。按 UTC 日期查找 `yyyy-MM-dd-0.log` 及后续编号，单片 20 MiB。单次请求沿用同一 `correlation_id`，并行任务用 `task_id` 区分。
 
 1. 复制 `backend/app/config/dev.env.example` 为本机 `dev.env`（已有文件时保留）。填入独立随机的 `AGENT_TRACE_API_KEY`，设置 `AGENT_LOG_VIEWER_ENABLED=true`。需要时间轴时另设 `AGENT_TRACE_OVERVIEW_ENABLED=true`、`AGENT_TRACE_ENABLED=true` 和 `AGENT_TRACE_SAMPLE_RATE=1`。保持 `AGENT_CONTENT_TRACE_ENABLED=false`。
 2. 重启后端或重建容器并刷新调试台。提交一次合成请求。尚无入口时可访问 `/api/v1/catalog` 并从响应头复制 `X-Correlation-ID`。
@@ -1143,7 +1199,7 @@ docker compose -p agent-check ps -a
 - [Compose](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/) 的裸键和变量引用可能取到宿主值。`AGENT_API_KEY=` 显式留空。改动后重新创建容器，核对 `/api/health` 的 `profile` 和 `auth_required`。
 - [docker run --env-file](https://docs.docker.com/reference/cli/docker/container/run/#env) 也可能从宿主读取裸键，但不会展开 `${变量名}`。跨启动方式复用的令牌建议使用随机十六进制字符串，避免 `$` 触发 Compose 替换。详见[启动方式与配置来源](../README.md#启动方式与配置来源)。
 
-先按下文打包或 `docker load` 导入 `agno-starter:latest`。仅执行 `docker compose -p agent-check up --build` 时使用的是 Compose 项目标签，需要先确认实际镜像名。已有对应标签且已准备 `backend/app/config/dev.env` 时，可从根目录直接运行。容器入口固定后端监听 `127.0.0.1:7777`，可共用带本机端口的环境文件。用 `-p` 调整宿主端口，使用未占用的容器名。
+先按下文打包或 `docker load` 导入 `agno-starter:latest`。仅执行 `docker compose -p agent-check up --build` 时使用的是 Compose 项目标签，需要先确认实际镜像名。已有对应标签且已准备 `backend/app/config/dev.env` 时，可从根目录临时启动。下例未挂载日志，容器退出后日志随容器删除。容器入口固定后端监听 `127.0.0.1:7777`，可共用带本机端口的环境文件。用 `-p` 调整宿主端口，使用未占用的容器名。
 
 ```sh
 docker run --rm --name agent-file-check --env-file backend/app/config/dev.env --env SPRING_PROFILES_ACTIVE=dev -p 127.0.0.1:18777:80 agno-starter:latest
@@ -1154,9 +1210,22 @@ docker run --rm --name agent-file-check --env-file backend/app/config/dev.env --
 **生产配置**
 
 1. 部署前先完成本地验收。部署环境选择 `SPRING_PROFILES_ACTIVE=prod`，按 [prod.env.example](../backend/app/config/prod.env.example) 配置独立的 `AGENT_API_KEY`（至少 32 个字符）。生产默认使用 Azure。选择 OpenAI 兼容接口时，在受保护的配置目录准备 `prod.openai.local.yml`，使用与开发环境独立的凭据。
-2. Compose 从 `backend/app/config/prod.env` 加载服务参数。OpenAI 兼容接口同时使用[只读挂载](#验证与部署)。直接运行镜像时，将上面命令中的环境名、环境文件和挂载两端的文件名一起换为 `prod`。入口网关使用 HTTPS，尤其是传输服务令牌和业务正文时。不要把密钥放入 Vite、镜像、源码包或命令历史。
+2. Compose 从 `backend/app/config/prod.env` 加载服务参数，应用日志自动挂载到 `backend/logs/app/prod/`。OpenAI 兼容接口同时使用[只读挂载](#验证与部署)。入口网关使用 HTTPS，尤其是传输服务令牌和业务正文时。不要把密钥放入 Vite、镜像、源码包或命令历史。
 3. 生产启动时探测模型列表，空项目也会执行。Azure 访问资源的 `/openai/models`，OpenAI 兼容服务需允许在基础地址下访问 `GET /models`。连接或鉴权失败会阻止启动。生产关闭接口文档。核对 `/api/health` 中的 `profile`、`provider` 和 `auth_required`，无服务令牌访问 `/agents` 应返回 401。
 4. 启动探测不会调用推理。选择支持 [Azure 结构化输出](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs)或[兼容接口 JSON 输出](#接入-openai-兼容接口)的模型，再用获准的合成输入分别调用 JSON、原生表单及其流式模式、AG-UI，核对内容、完成事件和耗时。
+
+**直接运行生产镜像**
+
+从仓库根目录创建可写的日志目录。Bash 使用 `mkdir -p backend/logs/app/prod`，PowerShell 使用 `New-Item -ItemType Directory -Force -Path backend/logs/app/prod`。保留容器内的默认日志根目录 `/opt/logs`，避免多个实例同时写同一目录。
+
+下例使用生产默认的 Azure 配置。使用兼容模型时，在镜像名之前追加 `--mount "type=bind,source=${PWD}/backend/app/config/prod.openai.local.yml,target=/app/app/config/prod.openai.local.yml,readonly"`。
+
+```sh
+docker run -d --name agent-prod --env-file backend/app/config/prod.env --env SPRING_PROFILES_ACTIVE=prod --mount "type=bind,source=${PWD}/backend/logs/app/prod,target=/opt/logs" -p 127.0.0.1:18777:80 agno-starter:latest
+docker inspect --format '{{range .Mounts}}{{println .Destination .RW}}{{end}}' agent-prod
+```
+
+确认输出包含 `/opt/logs true`，按上文核对健康和鉴权，再检查宿主机 `backend/logs/app/prod/{appname}/` 的当日日志。重建容器时复用该挂载。若另行启用本机追踪，按[追踪存储说明](日志与可观测性规范.md)单独持久化数据库。
 
 **离线镜像**
 

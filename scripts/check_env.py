@@ -106,7 +106,8 @@ def hooks_hint() -> str | None:
             if not os.access(path, os.X_OK):
                 return f".githooks/{name} 不可执行，请检查文件权限"
         return None
-    if value or prefix or hook.exists() or hook.with_name("pre-push").exists():
+    # core.hooksPath 会替换整个目录，保留已有的 commit-msg 等其他钩子。
+    if value or prefix or any(p.is_file() and p.suffix != ".sample" for p in hook.parent.glob("*")):
         return (
             "保留仓库原有钩子，按 tests/README 接入 check_boundaries.py --staged、"
             "check_artifacts.py --staged 和 check_artifacts.py --push"

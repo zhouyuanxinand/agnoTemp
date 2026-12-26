@@ -176,6 +176,16 @@ uv run --project backend --locked python -X utf8 -m tests ci handbook
 
 维护手册时保留代码块起始行的 `example` 和 `file` 标记，例如 `python example=agent file=backend/app/registry.py`。`agent`、`extension`、`composition`、`eval` 分别标记单入口、请求扩展、组合示例和评测数据。目标路径须符合[演练用例](scaffold/test_handbook.py)的文件清单。扩展练习按 Python 语法树查找唯一的入口常量，允许类型标注、多行声明和不同的空格。标题和说明可自由调整。
 
+### Codex 技能发现检查
+
+`ci standalone` 校验三个 `SKILL.md` 和对应的 `agents/openai.yaml`，无需安装 Codex。项目技能沿用默认可用范围，不维护客户端枚举。已安装 Codex CLI 并初始化 Git 时，可在根目录执行以下命令。
+
+```sh
+uv run python -m tests check tests.scaffold.test_template.TemplateTest.test_codex_skill_discovery
+```
+
+此命令只查询本机 `codex app-server` 的 `skills/list`，核对仓库来源、文件路径、启用状态、显示名和默认提示，不创建对话或调用模型。显示 `skipped` 表示尚未验证客户端。自然触发和确认流程按[手册演练](../documents/Agent开发操作手册.md#先确认架构)另行核对。
+
 ### 手册完整演练
 
 在干净脚手架中按[本机平台验收](#本机平台验收)准备浏览器，启动 Docker，确认开发环境预检通过。从仓库根执行下列命令。它包含手册的构建和示例测试，无需为同一次演练重复构建。
@@ -279,7 +289,7 @@ uv run python -m tests migration --port 18777 --compare release1 --get /api/v1/c
 
 ### 新克隆启用保护
 
-Git 2.36 及以上可用 `git hook run`。新克隆需自行启用本地钩子。`scripts/check_env.py` 按 Git 实际生效的 `pre-commit` 路径及两个钩子的可执行性给出提示。自定义目录请核对是否已接入边界检查。最终用 `git hook run pre-commit` 确认。需要阻止不合格的提交合并时，在仓库规则中将 `boundaries` 和 `starter` 设为必需检查。
+Git 2.36 及以上可用 `git hook run`。新克隆需自行启用本地钩子。`scripts/check_env.py` 检查当前 Git 钩子目录，启用 `.githooks` 后核对两个钩子的可执行性。自定义目录请核对是否已接入边界检查。最终用 `git hook run pre-commit` 确认。需要阻止不合格的提交合并时，在仓库规则中将 `boundaries` 和 `starter` 设为必需检查。
 
 先审阅 [提交前检查](../.githooks/pre-commit)、[推送前检查](../.githooks/pre-push)、[本机文件规则](../scripts/check_artifacts.py)、[Codex 钩子定义](../.codex/hooks.json)、[写入检查](../scripts/codex_boundary.py)和[边界检查](../scripts/check_boundaries.py)。确认 uv 可用，检查机器上是否已有 Git 钩子配置和本地 `.git/hooks/pre-commit`、`.git/hooks/pre-push`。
 
@@ -289,7 +299,9 @@ git rev-parse --git-path hooks/pre-commit
 git rev-parse --git-path hooks/pre-push
 ```
 
-仅当服务根目录就是 Git 仓库根目录、第一条无输出且第二条指向的位置没有现有钩子时执行下列命令。子目录服务使用[多项目仓库](#多项目仓库)的做法。
+第一条无输出且退出码为 1 表示未设置 `core.hooksPath`，可继续检查。其余错误先排查。第二、三条仅显示位置，请检查两个文件及所在目录中的其他钩子，忽略 Git 自带的 `*.sample`。
+
+只有服务根目录就是仓库根目录、未配置 `core.hooksPath` 且没有已有钩子时，才执行下一段的第一条命令。切换路径会影响整个钩子目录。已有 `.githooks` 时直接验证，已有其他配置或钩子时保留并按下文接入。子目录服务使用[多项目仓库](#多项目仓库)的做法。
 
 ```sh
 git config --local core.hooksPath .githooks

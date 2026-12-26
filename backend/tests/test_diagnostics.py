@@ -143,12 +143,15 @@ async def test_raw_log_lookup_matches_disk_and_isolates_tasks(tmp_path, config_r
             assert done.status_code == 200 and done.headers["X-Correlation-ID"] == "req-1"
             path = next(directory.glob("*.log"))
             day = path.name[:10]
+            expected = [s for s in path.read_text("utf-8").splitlines() if '"req-1"' in s]
             with path.open("ab") as stream:
                 stream.write(b'not-json\n{"message":"private-unstructured"}\n')
+                # 共用旧目录时，同一服务、同一请求 ID 也不能读到其他环境的记录。
+                other = dict(json.loads(expected[0]), environment="prod")
+                stream.write((json.dumps(other, separators=(",", ":")) + "\n").encode())
             query = {"date": day, "correlation_id": "req-1"}
             raw = await client.get(LOGS, params=query, headers=AUTH)
             assert raw.status_code == 200 and raw.headers["cache-control"] == "no-store"
-            expected = [s for s in path.read_text("utf-8").splitlines() if '"req-1"' in s]
             assert [item["line"] for item in raw.json()["items"]] == expected[::-1]
             rows = [json.loads(line) for line in expected]
             assert len(rows) == 5 and len({row["task_id"] for row in rows}) == 3
@@ -160,6 +163,9 @@ async def test_raw_log_lookup_matches_disk_and_isolates_tasks(tmp_path, config_r
             daily = await client.get(LOGS, headers=AUTH, params={"date": day})
             assert "private-" not in daily.text and "local-reader" not in daily.text
             assert "only-business" not in daily.text and "/api/health" in daily.text
+            records = [json.loads(item["line"]) for item in daily.json()["items"]]
+            assert {row["environment"] for row in records} == {settings.profile}
+            assert any(row["event"] == "service.ready" for row in records)
             assert (
                 await client.get(LOGS, headers=AUTH, params={"date": "../x"})
             ).status_code == 422

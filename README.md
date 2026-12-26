@@ -49,7 +49,7 @@ git diff --cached --stat
 
 </details>
 
-每次新克隆或初始化后，先[审阅并启用 Git 钩子](tests/README.md#新克隆启用保护)。未配置其他钩子时执行 `git config --local core.hooksPath .githooks`，再运行 `uv run python scripts/check_artifacts.py`。本机日志、追踪数据库、私有配置与密钥不上传 GitHub。推送前的钩子会检查待推送历史，最新提交已删除的文件也可能还在前面的提交里。
+准备提交或推送前，确认 uv 可用，按[新克隆启用保护](tests/README.md#新克隆启用保护)检查已有钩子并接入 `pre-commit` 和 `pre-push`。运行 `uv run python scripts/check_artifacts.py` 核对索引。推送前还会检查待推送历史，防止将本机日志、追踪数据库和私有配置上传 GitHub。
 
 使用 Codex、DeepSeek Harness 或 ZCode 时，打开 `git rev-parse --show-toplevel` 输出的项目根目录，新建会话并[核对三个开发技能](#开发助手技能)。
 
@@ -175,6 +175,8 @@ agnoTemp/
 
 首次练习在临时副本中核对[技能识别](documents/Agent开发操作手册.md#验证-codex-项目技能)，再直接提交 PRD，省略技能名。按[选型确认](documents/Agent开发操作手册.md#先确认架构)检查实际读取记录。只补充需求时继续分析，用户明确确认后再按范围开发。
 
+已安装 Codex CLI 时，可从根目录运行 `uv run python -m tests check tests.scaffold.test_template.TemplateTest.test_codex_skill_discovery`，核对本仓库技能是否已启用、中文显示名和默认提示是否加载。该检查只查询本机技能列表，不发起推理。
+
 DeepSeek Harness 和 ZCode 复用同一份项目规范和三个技能。按[客户端核对步骤](documents/Agent开发操作手册.md#其他开发助手)检查指令来源、技能发现与实际调用，在临时副本做[生成质量对照](tests/README.md#开发助手生成质量对照)。
 
 只读阶段无需安装依赖。已备好工具时可用 Python 3.13 执行 `python -B scripts/check_env.py`。确认后完成[环境准备](documents/Agent开发操作手册.md#准备开发环境)和[空项目验证](documents/Agent开发操作手册.md#验证空项目)，再接入首个入口。复杂任务按[交接说明](documents/Agent开发操作手册.md#跨会话交接)核对进度、原始确认和未验项。
@@ -265,7 +267,7 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 
 展开[运行诊断](documents/日志与可观测性规范.md#调试台运行诊断)核对连接、耗时、运行结果和错误码。「复制诊断」只包含本次运行的元数据。用请求 ID（`X-Correlation-ID`）查找请求，用运行 ID（`X-Run-ID`）核对 `run.finished`。步骤流按 `stepId` 区分同名步骤。流式请求即使返回 HTTP 200，也要确认完成事件与输出校验。
 
-后端以 UTF-8 JSON Lines 记录每个请求和模型延迟，同一请求用 `correlation_id` 联查，异步任务另有 `task_id`。应用日志写入 `/opt/logs/{appname}/{yyyy-MM-dd}-{序号}.log`，按 UTC 日期或单文件 20 MiB 切分，每天从 0 开始。Compose 默认映射到 `backend/logs/app/`。Team 委派和并行步骤共用请求时限，各组件分别限制工具调用次数。排查同名工具时，在 DEBUG 日志或本机追踪中按 `component_id` 和 `tool_name` 核对调用方。
+后端以 UTF-8 JSON Lines 记录每个请求和模型延迟，同一请求用 `correlation_id` 联查，异步任务另有 `task_id`。应用日志写入 `/opt/logs/{appname}/{yyyy-MM-dd}-{序号}.log`，按 UTC 日期或单文件 20 MiB 切分，每天从 0 开始。Compose 按环境持久化到 `backend/logs/app/<环境>/`，日志查看器仅返回当前应用和环境的记录。生产直接运行镜像时[显式挂载日志](documents/Agent开发操作手册.md#生产配置与离线交付)。Team 委派和并行步骤共用请求时限，各组件分别限制工具调用次数。排查同名工具时，在 DEBUG 日志或本机追踪中按 `component_id` 和 `tool_name` 核对调用方。
 
 在所选 `backend/app/config/<环境>.env` 设置独立的 `AGENT_TRACE_API_KEY`，按需开启 `AGENT_LOG_VIEWER_ENABLED=true` 和 `AGENT_TRACE_OVERVIEW_ENABLED=true`。重启后在「追踪查看」按日期、请求 ID 查[原始日志与调用时间轴](documents/日志与可观测性规范.md#追踪查看页)。两项查看默认关闭，均无需开启正文采集。
 

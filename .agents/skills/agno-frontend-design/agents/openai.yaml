@@ -4,10 +4,3 @@ interface:
   default_prompt: "使用 $agno-frontend-design 按已确认的需求选择组件与布局，沿用统一视觉规范。按实际契约区分运行结果、待复核项和交付状态，验证用户能使用最终成果。"
   icon_small: "./assets/icon.svg"
   icon_large: "./assets/icon.svg"
-policy:
-  products:
-    - "chatgpt"
-    - "codex"
-    - "api"
-    - "atlas"
-  allow_implicit_invocation: true

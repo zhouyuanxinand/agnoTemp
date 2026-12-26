@@ -216,12 +216,19 @@ class HandbookFiles(unittest.TestCase):
             n for n in module.body if isinstance(n, ast.ImportFrom) and n.lineno < current.lineno
         ]
         known = {ast.unparse(n) for n in imports}
-        anchor = imports[-1].end_lineno
-        lines[anchor:anchor] = [
-            ast.unparse(n) + "\n"
-            for n in block.body
-            if isinstance(n, ast.ImportFrom) and ast.unparse(n) not in known
-        ]
+        # 从后往前插入，保留原文件的多行导入和行号，按手册排列应用内导入。
+        for node in reversed(block.body):
+            if not isinstance(node, ast.ImportFrom) or ast.unparse(node) in known:
+                continue
+            anchor = next(
+                (
+                    n.lineno - 1
+                    for n in imports
+                    if (n.module or "").startswith("app.") and n.module > node.module
+                ),
+                imports[-1].end_lineno,
+            )
+            lines.insert(anchor, ast.unparse(node) + "\n")
         files[registry] = "".join(lines)
 
         content = (root / samples).read_text(encoding="utf-8")

@@ -441,7 +441,7 @@ class DeliveryTest(HandbookFiles):
             compose("stop")
             output = compose("logs", "--no-color", "--no-log-prefix", "agent", capture=True)
             rows = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
-            logs = list((root / "backend/logs/app").glob("*/*.log"))
+            logs = list((root / "backend/logs/app/dev").glob("*/*.log"))
             self.assertTrue(logs, "应用日志没有持久化到宿主目录")
             for path in logs:
                 self.assertRegex(path.name, r"^\d{4}-\d{2}-\d{2}-\d+\.log$")

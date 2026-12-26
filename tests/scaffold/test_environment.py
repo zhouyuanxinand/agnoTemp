@@ -158,18 +158,23 @@ class EnvironmentTest(unittest.TestCase):
         self.assertIn("[失败] uv", report)
 
     def test_hooks_hint_guides_until_the_clone_is_protected(self):
-        status, report = self.run_checks()
-        self.assertEqual(status, 0)
-        self.assertIn("core.hooksPath .githooks", report)
         status, report = self.run_checks(hooks={"config": ".githooks"})
         self.assertNotIn("Git 钩子", report)
         status, report = self.run_checks(hooks={"config": "hooks/shared"})
         self.assertIn("check_boundaries.py --staged", report)
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "pre-push").touch()
-            _, report = self.run_checks(hooks={"rev-parse": str(Path(tmp) / "pre-commit")})
-            self.assertIn("check_artifacts.py --push", report)
-            self.assertNotIn("git config --local core.hooksPath", report)
+            hooks = {"rev-parse": str(Path(tmp) / "pre-commit")}
+            (Path(tmp) / "pre-push.sample").touch()
+            status, report = self.run_checks(hooks=hooks)
+            self.assertEqual(status, 0)
+            self.assertIn("core.hooksPath .githooks", report)
+            for name in ("pre-push", "pre-commit", "commit-msg"):
+                path = Path(tmp) / name
+                path.touch()
+                _, report = self.run_checks(hooks=hooks)
+                self.assertIn("check_artifacts.py --push", report)
+                self.assertNotIn("git config --local core.hooksPath", report)
+                path.unlink()
 
     def test_nested_service_keeps_the_parent_hook_configuration(self):
         status, report = self.run_checks(
@@ -271,6 +276,16 @@ class ComposeProfileTest(unittest.TestCase):
             self.command, cwd=tmp, input=self.template, env={**self.env, **case}, timeout=10
         )
         return json.loads(config)["services"]["agent"]
+
+    def test_application_log_volume_follows_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for profile in ("dev", "test", "prod"):
+                env = {} if profile == "dev" else {"SPRING_PROFILES_ACTIVE": profile}
+                volumes = self.service(tmp, env)["volumes"]
+                [logs] = [v for v in volumes if v["target"] == "/opt/logs"]
+                self.assertEqual(logs["type"], "bind")
+                expected = Path(tmp).resolve() / "backend/logs/app" / profile
+                self.assertEqual(Path(logs["source"]).resolve(), expected)
 
     def test_env_file_token_sources(self):
         host = {"AGENT_API_KEY": "host-only"}

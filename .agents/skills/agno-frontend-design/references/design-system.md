@@ -6,7 +6,7 @@
 
 通过 `ConfigProvider` 复用全局主题。优先从 `theme.useToken()` 取得当前模式的语义值，组件差异用组件级 Token、`styles` 或 `classNames` 表达。自定义视图可把同一组值映射为局部 CSS 变量。消息和浮层使用同一主题上下文，保持弹出内容与触发位置一致。
 
-当前脚手架的主题以 `#126e61` 为主色，正文为 `#1d3035`，次要文字为 `#60727a`，基础字号为 14 px，基础圆角为 9 px。这些值仅帮助识别已有主题。接入时读取实际配置，主题变化时跟随新值，其他产品可以独立选择色板与尺度。
+本项目主题集中在 [theme.ts](../../../../frontend/src/app/theme.ts)。[工作台样式](../../../../frontend/src/styles/workbench.css)在 Ant Design App 作用域内直接使用 `--ant-color-primary`、`--ant-color-text`、`--ant-color-text-secondary` 和 `--ant-color-border`。调整主题后核对实际计算样式，避免在样式表或技能说明里再维护一份色值。
 
 ## 全产品共用的视觉规则
 
