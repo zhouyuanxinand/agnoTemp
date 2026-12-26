@@ -41,6 +41,7 @@ const traceOutput = { id: '9007199254740993', flag: 'true', empty: 'null', value
 const usage = {
   trace_id: traceId, correlation_id: 'trace-01', run_id: 'run-1', entry_id: 'alpha', entry_kind: 'agent',
   input_tokens: 16, output_tokens: 8, model_calls: 2, metered_calls: 2, tool_calls: 1, tool_errors: 1, duration_ms: 42,
+  tool_limit_rejections: 3,
 }
 const page = {
   data: [summary, { ...summary, trace_id: otherId, name: 'beta.arun', status: 'ERROR', error_count: 0 }],
@@ -139,6 +140,7 @@ describe('追踪查看页', () => {
     const view = await openTraces(user)
     await user.click(await within(view).findByRole('button', { name: /trace-01/ }))
     expect(await within(view).findByText('未计时')).toBeTruthy()
+    expect(within(view).getByText(/模型调用 2 轮.*工具执行 1 次.*超限拒绝 3 次/)).toBeTruthy()
     await user.click(within(view).getByRole('button', { name: '查请求日志' }))
     await user.click(await within(view).findByText(/原始 JSON · 2026-12-25-0.log/))
     expect(within(view).getByText(raw).textContent).toBe(raw)
@@ -217,6 +219,7 @@ describe('追踪查看页', () => {
     const usageList = (await within(view).findByText('输入 Token')).closest('dl')!
     expect(usageList?.textContent).toContain('16')
     expect(usageList?.textContent).toContain('1 次，失败 1')
+    expect(usageList?.textContent).toContain('工具超限拒绝3 次')
     expect(usageList?.textContent).toContain('2 / 2 轮有用量')
     const detail = within(view).getByRole('region', { name: '追踪详情' })
     expect(detail.textContent).toContain('trace-01')
@@ -439,6 +442,7 @@ describe('追踪查看页', () => {
   it('调用过程正常但运行失败时，详情标明运行结果和失败类别', async () => {
     const failed = {
       ...usage, outcome: 'error', error_code: 'OUTPUT_VALIDATION_FAILED', error_type: 'ValidationError',
+      metered_calls: undefined, tool_limit_rejections: undefined,
     }
     const failedTree = [span('root', 'alpha.arun', 'AGENT', {
       status: 'OK', input: 'synthetic-input', output: '{"value":0}',
@@ -461,6 +465,8 @@ describe('追踪查看页', () => {
     expect(outcome.textContent).toBe('运行结果：出错 · OUTPUT_VALIDATION_FAILED（ValidationError）')
     expect(detail.textContent).not.toContain('构建版本')
     expect(detail.textContent).not.toContain('配置版本')
+    expect(detail.textContent).toContain('— / 2 轮有用量')
+    expect(detail.textContent).toContain('工具超限拒绝—')
     expect((within(detail).getByText('总耗时').closest('div') as HTMLElement).textContent).toContain('42 ms')
     // 平台追加的结果环节按名称标注，不显示内部类型。
     expect(within(detail).getByText('结果')).toBeTruthy()

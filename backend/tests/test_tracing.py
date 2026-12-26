@@ -295,6 +295,8 @@ async def test_delegated_tool_metrics_and_owner(
     assert run["model_calls"] == len(models) == 8
     assert (run["input_tokens"], run["output_tokens"]) == (16, 8)
     assert (run["tool_calls"], run["tool_errors"]) == (3, 1)
+    # 两个成员都再次请求工具，Agno 拒绝后模型仍能各自生成最终结果。
+    assert run["tool_limit_rejections"] == 2
     spans = trace_report.report(
         settings.trace_file, correlation_id=response.headers["X-Correlation-ID"]
     )
@@ -307,6 +309,7 @@ async def test_delegated_tool_metrics_and_owner(
     for metric in ("input_tokens", "output_tokens"):
         assert sum(row[metric] for row in rounds) == run[metric]
     [summary] = trace_report.report(settings.trace_file, by_stage=True)["entries"]
+    assert summary["tool_limit_rejections"] == root["tool_limit_rejections"] == 2
     stages = summary["stages"]
     by_model = [s for s in stages if s["name"] == "model.finished"]
     assert sorted((s["component_id"], s["calls"]) for s in by_model) == [
@@ -367,6 +370,7 @@ async def test_sqlite_trace_matches_run_without_raw_payloads(options, monkeypatc
     assert start["trace_id"] == result["trace_id"] == request["trace_id"]
     assert start["span_id"] == result["span_id"]
     assert result["model_calls"] == 1 and result["tool_calls"] == 0
+    assert result["tool_limit_rejections"] == 0
     assert not service_logs("model.finished")
     assert settings.trace_file.is_file()
     with closing(SqliteDb(db_file=str(settings.trace_file))) as db:
@@ -585,6 +589,8 @@ async def test_report_filters_roots_before_limit(options, monkeypatch, service_l
     [mixed] = summary("--by-stage")["entries"]
     [both] = mixed["stages"]
     assert mixed["model_calls"] == both["calls"] == 2
+    assert summary("--over-model-calls", "1")["runs"] == 0
+    assert len(summary("--list", "--over-model-calls", "0")["items"]) == 2
     assert both["provider"] == "local"
     assert both["cache_read_reports"] == both["reasoning_reports"] == 1
     for row in (both, mixed):
@@ -647,16 +653,18 @@ async def test_list_slow_runs_and_compare_revisions(options, monkeypatch, servic
     assert query("--entry-id", "unknown")["runs"] == 0
     [root] = [s for s in query("--trace-id", item["trace_id"]) if not s["parent_span_id"]]
     assert root["revision"] == "build-1" and root["correlation_id"] == item["correlation_id"]
-    # 旧记录没有逐轮上报覆盖数，跨版本统计不能把缺失当成 0。
+    # 旧记录缺少的计数不能按 0 汇总。
     with closing(sqlite3.connect(path)) as db, db:
         db.execute(
-            "UPDATE agno_spans SET attributes=json_remove(attributes, '$.metered_calls') "
+            "UPDATE agno_spans SET attributes=json_remove(attributes, '$.metered_calls', "
+            "'$.tool_limit_rejections') "
             "WHERE parent_span_id IS NULL AND trace_id=?",
             (first["trace_id"],),
         )
     overview = query("--overview")
     assert overview["totals"]["metered_calls"] is overview["entries"][0]["metered_calls"] is None
     assert any(bucket["metered_calls"] is None for bucket in overview["buckets"])
+    assert overview["totals"]["tool_limit_rejections"] is None
 
 
 def test_report_cli_is_read_only_without_traces(options, monkeypatch, capsys):
@@ -683,6 +691,8 @@ def test_report_cli_is_read_only_without_traces(options, monkeypatch, capsys):
         ["--protocol", "unknown"],
         ["--min-ms", "-1"],
         ["--min-ms", "nan"],
+        ["--over-model-calls", "-1"],
+        ["--correlation-id", "req-1", "--over-model-calls", "0"],
         ["--sort", "slowest"],
         ["--list", "--by-stage"],
         ["--list", "--correlation-id", "req-1"],

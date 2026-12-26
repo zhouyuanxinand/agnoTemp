@@ -102,6 +102,7 @@ export const traceUsageSchema = z.object({
   metered_calls: count,
   tool_calls: count,
   tool_errors: count,
+  tool_limit_rejections: z.number().int().nonnegative().nullish(),
   workflow_steps: count,
   step_errors: count,
 })

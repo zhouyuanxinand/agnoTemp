@@ -6,7 +6,7 @@ from time import perf_counter
 
 from agno.db.base import AsyncBaseDb, BaseDb
 from agno.run.workflow import WorkflowErrorEvent, WorkflowRunEvent
-from agno.workflow import OnError, Step, Workflow
+from agno.workflow import Condition, OnError, Step, Workflow
 from agno.workflow.decorators import get_pause_metadata
 from agno.workflow.types import StepType
 from pydantic import BaseModel
@@ -89,6 +89,13 @@ class ValidatedWorkflow(Workflow):
                 )
             for field in ("steps", "else_steps", "choices"):
                 pending.extend(getattr(node, field, None) or ())
+
+    def _deep_copy_single_step(self, step):
+        # Agno 2.5.5 复制 Condition 时遗漏 else_steps。沿用 SDK 的步骤复制，保持请求隔离。
+        copied = super()._deep_copy_single_step(step)
+        if isinstance(step, Condition) and step.else_steps and not copied.else_steps:
+            copied.else_steps = [self._deep_copy_single_step(child) for child in step.else_steps]
+        return copied
 
     def arun(self, *args, stream=False, background=False, **kwargs):
         require_foreground(background)

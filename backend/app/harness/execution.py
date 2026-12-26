@@ -54,6 +54,7 @@ class RunStats:
     metered_calls: int = 0
     tool_calls: int = 0
     tool_errors: int = 0
+    tool_limit_rejections: int = 0
     workflow_steps: int = 0
     step_errors: int = 0
     ttft_ms: float | None = None
@@ -201,6 +202,7 @@ class RunStats:
             "metered_calls": self.metered_calls,
             "tool_calls": self.tool_calls,
             "tool_errors": self.tool_errors,
+            "tool_limit_rejections": self.tool_limit_rejections,
         }
         if self.identity["entry_kind"] == "workflow":
             totals.update(workflow_steps=self.workflow_steps, step_errors=self.step_errors)

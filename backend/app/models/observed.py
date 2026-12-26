@@ -120,6 +120,13 @@ class ObservedModel:
                         metrics.stop_timer()
                 yield event
 
+    def create_tool_call_limit_error_result(self, function_call):
+        # 超限时 Agno 不启动工具，也不产生工具事件。只统计拒绝次数。
+        stats = active_run.get()
+        if stats:
+            stats.tool_limit_rejections += 1
+        return super().create_tool_call_limit_error_result(function_call)
+
     async def arun_function_call(self, function_call):
         result = await super().arun_function_call(function_call)
         stats = active_run.get()

@@ -334,7 +334,13 @@ async def test_public_protocols_share_serialization_aliases(
 
 async def test_workflow_native_json_and_steps(settings, monkeypatch, service_logs, caplog):
     caplog.set_level(logging.DEBUG, logger="agent_service")
-    entry = workflow(Step(name="prepare", executor=finish))
+    entry = workflow(
+        Condition(
+            evaluator=False,
+            steps=[Step(name="skipped", executor=finish)],
+            else_steps=[Step(name="prepare", executor=finish)],
+        )
+    )
     async with connect(settings, monkeypatch, entry) as client:
         assert (await client.get("/agents")).json() == []
         assert (await client.get("/teams")).json() == []

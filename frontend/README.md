@@ -65,7 +65,7 @@ AG-UI 首尾事件必须与请求中的 `runId`、`threadId` 一致，分片须�
 
 顶栏「追踪查看」按清单响应头展示已开放的视图。`X-Trace-Overview: bearer` 对应已采样运行与时间轴，`X-Log-Viewer: bearer` 对应按 UTC 日期与请求 ID 查询的原始 JSON 日志，`X-Trace-Viewer: bearer` 对应内容追踪。日志也可在尚无入口时使用。输入独立的 `AGENT_TRACE_API_KEY` 后才查询，点击「锁定追踪」或收到 401 时清除查看令牌和详情，不影响业务连接。切换视图不中断流式接收。
 
-[诊断视图](src/components/Diagnostics.tsx)按需请求 `/api/v1/traces/overview`、`/api/v1/traces/timeline` 和 `/api/v1/traces/logs`。选择一次运行查看耗时与关联日志，从日志按追踪 ID 返回对应时间轴。同一请求 ID 可能用于多次运行，缺少追踪 ID 时匹配最近一次。未采样的请求仍可查日志。
+[诊断视图](src/components/Diagnostics.tsx)按需请求 `/api/v1/traces/overview`、`/api/v1/traces/timeline` 和 `/api/v1/traces/logs`。选择一次运行查看耗时、模型轮数、工具执行次数、超限拒绝次数与关联日志，从日志按追踪 ID 返回对应时间轴。同一请求 ID 可能用于多次运行，缺少追踪 ID 时匹配最近一次。未采样的请求仍可查日志。
 
 内容追踪数据来自后端的 `GET /traces`、`GET /traces/{trace_id}` 和两个用量查询接口，响应一律先经 [Zod 校验](src/api/traces.ts)，校验失败时不展示原始内容。只有带 `TRACE_NOT_FOUND` 的用量 404 才提示没有用量记录。存储故障或数据格式错误时保留调用树，标明用量读取失败。列表展示最终状态，调用树保留恢复前的错误。调用链耗时与执行器的总耗时分别标注。仅展开 JSON 对象或数组，长编号等字符串保持原值。追踪库保存运行的输入输出，属于业务数据，页面只在当前标签页内展示，不写入浏览器存储。令牌只放在请求头。功能说明见[日志与可观测性规范](../documents/日志与可观测性规范.md#追踪查看页)。
 

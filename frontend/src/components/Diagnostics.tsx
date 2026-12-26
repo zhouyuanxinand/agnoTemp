@@ -225,6 +225,7 @@ function Waterfall({ spans, go, location, logs, content }: Props & { spans: Time
         <span>追踪 ID <Typography.Text copyable>{root.trace_id}</Typography.Text></span>
       </div>
       <p className="muted">{when(root.start_time)} · {root.protocol} · 构建 {root.revision ?? '—'} · 配置 {root.config_revision ?? '—'}</p>
+      <p>模型调用 {root.model_calls ?? '—'} 轮 · 工具执行 {root.tool_calls ?? '—'} 次 · 超限拒绝 {root.tool_limit_rejections ?? '—'} 次</p>
       <p>横轴从运行开始计时。条形重叠表示时间区间重叠，并行耗时不能相加。</p>
       {spans.map((s) => {
         const offset = s.offset_ms

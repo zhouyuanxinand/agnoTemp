@@ -173,6 +173,7 @@ async def test_content_trace_keeps_tool_io_and_usage(options, monkeypatch, servi
         assert usage["entry_id"] == "group" and usage["correlation_id"] == "content-01"
         assert (usage["input_tokens"], usage["output_tokens"], usage["model_calls"]) == (16, 8, 8)
         assert (usage["tool_calls"], usage["tool_errors"]) == (3, 1)
+        assert usage["tool_limit_rejections"] == 2
         detail = await view(client, f"/traces/{usage['trace_id']}")
         assert detail.status_code == 200
         tree = detail.json()

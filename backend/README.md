@@ -126,7 +126,9 @@ AG-UI 请求的 `runId`、`threadId` 均须包含非空白字符，缺失或空�
 
 步骤流的 `STEP_STARTED` 与 `STEP_FINISHED` 携带相同的 `stepId` 和 `stepName`。每次运行按开始顺序分配 `s1`、`s2` 等标识，同名并行步骤和循环中的每次执行都有独立编号。每次运行重新编号，日志联查还需 `run_id`。名称使用不含业务数据的静态标签。首尾运行 ID 必须一致。所有步骤结束后用唯一的 `TEXT_MESSAGE_CONTENT` 发送结果，再发送 `RUN_FINISHED`。服务端对照 Agno 最终结果中实际执行的叶子步骤，按原始步骤 ID 核对完成次数。跳过的分支不计入，并行无需按开始顺序结束。步骤缺失、重复或不匹配时流不能成功。原生接口保留 Agno 标识。
 
-平台按请求复制工作流。锁定的 Agno 2.5.5 在复制步骤时可能丢失人工介入和错误策略。注册表检查声明的步骤及嵌套分支，出现 `requires_confirmation`、`requires_user_input`、相应的 `@pause` 或非默认 `on_error` 时以 `ENTRY_WORKFLOW_UNSUPPORTED` 阻止启动。涉及审批的操作需先落实独立的授权与恢复流程。若 Agno 仅在最终结果中标明某步失败，平台按内部标识关联已开始的步骤，在日志和追踪中记录失败，向客户端发送 `RUN_ERROR`，不补造 `STEP_FINISHED`。
+平台按请求复制工作流。[执行器](app/workflows/runner.py)补齐 Agno 2.5.5 复制时遗漏的 `Condition.else_steps`。条件为假时执行声明的备用步骤，未声明则跳过。
+
+Agno 2.5.5 复制步骤时还可能丢失人工介入和错误策略。注册表检查声明的步骤及嵌套分支，出现 `requires_confirmation`、`requires_user_input`、相应的 `@pause` 或非默认 `on_error` 时以 `ENTRY_WORKFLOW_UNSUPPORTED` 阻止启动。涉及审批的操作需先落实独立的授权与恢复流程。若 Agno 仅在最终结果中标明某步失败，平台按内部标识关联已开始的步骤，在日志和追踪中记录失败，向客户端发送 `RUN_ERROR`，不补造 `STEP_FINISHED`。
 
 `AGENT_RUN_TIMEOUT_SECONDS` 是可选的 HTTP POST 执行总时限。开发和测试默认关闭，生产默认 90 秒，显式设为 `off` 可关闭。超时后尚未发响应头时返回 504 和 `X-Error-Code: RUN_TIMEOUT`，已建立的事件流发送对应错误事件。
 
@@ -136,7 +138,7 @@ AG-UI 请求的 `runId`、`threadId` 均须包含非空白字符，缺失或空�
 
 超时、取消或失败时，执行器取消本次运行中尚未结束的异步任务，等它们清理后再汇总。工具应在 `finally` 释放资源，并继续传递 `CancelledError`。阻塞调用和收尾可能增加实际耗时。外部 I/O 和跨进程任务仍要单独设置超时，已完成的写入需由业务处理幂等与补偿。
 
-每个 Agent 或 Team 分别使用 `tool_call_limit`，默认 8。一次广播委派计入协调器，成员执行的工具分别计入成员。按[手册](../documents/Agent开发操作手册.md#按需接入工具与技能)声明参数约束和授权条件，按[运行指标](../documents/日志与可观测性规范.md#如何读运行指标)核对整次调用。
+每个 Agent 或 Team 分别使用 `tool_call_limit`，默认 8。一次广播委派计入协调器，成员执行的工具分别计入成员。工具超限后 Agno 会拒绝该次调用，模型仍可继续生成。按[手册](../documents/Agent开发操作手册.md#按需接入工具与技能)声明参数约束和授权条件，按[运行指标](../documents/日志与可观测性规范.md#如何读运行指标)核对整次运行的模型轮数、工具执行与超限拒绝次数。
 
 Azure 适配器保留严格对象结构，将长度、数值范围、正则等约束留给本地 Pydantic 校验。字段名、嵌套对象和引用保持不变。选择支持[结构化输出](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs#unsupported-type-specific-keywords)的部署，按[生产验收步骤](../documents/Agent开发操作手册.md#生产配置与离线交付)实测模型。
 

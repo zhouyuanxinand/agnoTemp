@@ -26,6 +26,7 @@ _RUN_TOTALS = (
     "metered_calls",
     "tool_calls",
     "tool_errors",
+    "tool_limit_rejections",
     "workflow_steps",
     "step_errors",
     *_TOKENS,
@@ -47,8 +48,8 @@ def _metrics(rows, totals):
     for field in totals:
         values = [row[field] for row in rows if field in row]
         item[field] = sum(values) if values else None
-        # 旧追踪没有按轮计量的记录，汇总、入口和时段都不能把它们当成零轮。
-        if field == "metered_calls" and len(values) != len(rows):
+        # 跨版本汇总时，旧记录缺少的计数不能按 0 处理。
+        if field in {"metered_calls", "tool_limit_rejections"} and len(values) != len(rows):
             item[field] = None
     return item
 
@@ -152,6 +153,7 @@ def report(
     revision=None,
     config_revision=None,
     min_ms=None,
+    over_model_calls=None,
     list_runs=False,
     overview=False,
     sort=None,
@@ -232,6 +234,9 @@ def report(
         if min_ms is not None:
             query += " AND json_extract(attributes, '$.duration_ms') >= ?"
             params.append(min_ms)
+        if over_model_calls is not None:
+            query += " AND json_extract(attributes, '$.model_calls') > ?"
+            params.append(over_model_calls)
         if since:
             query += " AND end_time >= ?"
             params.append(since)
@@ -313,6 +318,7 @@ def main(argv=None):
     parser.add_argument("--outcome", choices=["success", "error", "timeout", "cancelled"])
     parser.add_argument("--error-code", help="根运行的错误码")
     parser.add_argument("--min-ms", type=float, help="根运行耗时下限，含该值")
+    parser.add_argument("--over-model-calls", type=int, help="只查模型轮数超过指定值的根运行")
     parser.add_argument("--revision", help="代码构建标识")
     parser.add_argument("--config-revision", help="配置版本标识")
     parser.add_argument("--by-protocol", action="store_true", help="按入口和协议分别汇总")
@@ -327,6 +333,8 @@ def main(argv=None):
         parser.error("--limit 必须在 1 至 1000 之间")
     if args.min_ms is not None and (not math.isfinite(args.min_ms) or args.min_ms < 0):
         parser.error("--min-ms 必须是非负有限数")
+    if args.over_model_calls is not None and args.over_model_calls < 0:
+        parser.error("--over-model-calls 必须是非负整数")
     if args.trace_id is not None and not re.fullmatch(r"[a-fA-F0-9]{32}", args.trace_id):
         parser.error("追踪 ID 格式不正确")
     if args.correlation_id is not None and not CORRELATION_ID.fullmatch(args.correlation_id):
@@ -346,6 +354,7 @@ def main(argv=None):
             args.outcome,
             args.error_code,
             args.min_ms,
+            args.over_model_calls,
             args.revision,
             args.config_revision,
             args.since,

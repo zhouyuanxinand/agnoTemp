@@ -789,7 +789,9 @@ description: 处理需要保留空格的纯文本时使用
 ```
 
 3. 给需要的 Agent 工厂传入 `skill_names=("plain-text",)`。Team 的成员分别绑定自己的技能。技能名、目录名和元数据必须一致，目录只含 `SKILL.md`。模型通过 `get_skill_instructions` 按需读取，不能靠技能说明取得新的执行权限。确定性的本地模型只有实现相应工具选择逻辑才会发起调用。
-4. 每个组件的工具次数默认上限为 8。协调器广播一次、两名成员各调用一次工具，整次运行的 `tool_calls` 为 3。需要限制 HTTP POST 总时长时，在当前环境文件设置 `AGENT_RUN_TIMEOUT_SECONDS=90` 并重启。开发和测试默认关闭，生产默认 90 秒，可设为 `off`。心跳不延长时限。取消或超时时，异步工具在 `finally` 释放资源并继续传递取消信号。外部请求和同步阻塞任务单独设置超时，写操作须支持幂等与恢复。
+4. 每个组件的工具次数默认上限为 8。协调器广播一次、两名成员各调用一次工具，整次运行的 `tool_calls` 为 3。如果模型重复申请已超限的工具，`tool_limit_rejections` 会增加，`tool_calls` 保持不变。按[本机追踪与查询](日志与可观测性规范.md#本机追踪与查询)用 `--over-model-calls` 核对单次运行是否超过约定的模型轮数。
+
+   需要限制 HTTP POST 总时长时，在当前环境文件设置 `AGENT_RUN_TIMEOUT_SECONDS=90` 并重启。开发和测试默认关闭，生产默认 90 秒，可设为 `off`。心跳不延长时限。取消或超时时，异步工具在 `finally` 释放资源并继续传递取消信号。外部请求和同步阻塞任务单独设置超时，写操作须支持幂等与恢复。
 5. 本地模型只生成最终对象时实现 `render()`。需要自主调用工具时，参考上面的 `Coordinator.invoke()`。工具轮次返回带 `tool_calls` 的 `ModelResponse`，读取工具结果后再返回最终 JSON。公共适配器会保留工具请求并隔离中间说明，无需为同一逻辑另写流式方法。
 6. 在 `backend/` 运行 `uv run --locked pytest -q tests/test_capabilities.py tests/test_harness.py`。按[工具与委派验收](../tests/README.md#最终交付验收)核对四种调用方式、并行取消和追踪归属。在 `backend/tests/entries/` 为实际入口验证合法参数、拒绝时零写入、执行失败与恢复，再检查交付资源。
 
@@ -968,6 +970,8 @@ uv run --locked python -m app.core.trace_report --profile dev --list --sort slow
 ### 步骤失败与重试
 
 先请用户决定哪些步骤必须成功，失败时停止、跳过还是补偿，哪些动作允许重试。将决定写进对应的 Workflow 和验收用例。
+
+使用 `Condition` 时分别验证条件成立和不成立的输入。核对实际执行的步骤与写入次数，尤其是 `else_steps` 中的操作。即使最后一步返回成功，也要确认中间分支按预期执行。
 
 - **调用次数**。Agno 2.5.5 的 `Step` 默认 `max_retries=3`，抛出异常时单步最多执行 4 次。直接传函数也可能由框架包装成默认步骤。需要限制次数时显式声明 `Step`，同时核对模型和外部客户端各自的重试设置。
 - **立即停止**。必须阻止后续步骤时，可在函数步骤中捕获预期故障，返回 `StepOutput(success=False, stop=True, error="处理失败")`。[Agno 提前停止](https://docs.agno.com/workflows/early-stop)只影响尚未启动的工作。取消异常应继续向外传递。
@@ -1180,6 +1184,8 @@ git archive --format=zip --prefix=agnoTemp/ -o dist/zhonghang-agno-starter.zip H
 ### 1. 生成源码副本
 
 在原项目根目录确认当前代码是要交付的版本。生成器按清单复制工作区内的文件，包括尚未提交的源码。它不复制 Git 历史、依赖和本机配置，也不自动注册新 Agent。重名会停止，保留已有目录。
+
+独立服务不会自动同步脚手架更新。生成时记下来源提交和本地改动。需要引入公共修复时，先在隔离目录用相同短名生成新旧两版副本，比较差异，再将所需改动合入独立仓库并复验。
 
 ```sh
 git status --short --branch

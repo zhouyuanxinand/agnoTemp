@@ -33,7 +33,7 @@ _LOG_FIELDS = frozenset(
     "environment provider port entry_count entry_id entry_kind protocol run_id gateway_id method route status "
     "outcome duration_ms input_tokens output_tokens budget_ms error_code error_type source dependency "
     "component_id model_id model_calls metered_calls cache_read_tokens reasoning_tokens "
-    "ttft_ms tool_name tool_calls tool_errors "
+    "ttft_ms tool_name tool_calls tool_errors tool_limit_rejections "
     "step_id step_name workflow_steps step_errors trace_enabled content_trace_enabled "
     "trace_sample_rate trace_backend revision config_revision task_id".split()
 )
