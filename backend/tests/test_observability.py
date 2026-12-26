@@ -306,7 +306,7 @@ async def test_existing_instrumentor_cannot_export_payloads(
                     json={"text": "private-http", "biz_id": "private-user"},
                 )
                 assert reply.status_code == 200
-                assert instrumentor.is_instrumented_by_opentelemetry == (not direct_stream)
+                assert instrumentor.is_instrumented_by_opentelemetry
                 reply = await client.post(
                     "/api/probe/agui",
                     json=agui(
@@ -315,7 +315,10 @@ async def test_existing_instrumentor_cannot_export_payloads(
                 )
                 assert "RUN_FINISHED" in reply.text and "private-raw-id" in reply.text
         assert [span.name for span in exporter.get_finished_spans()] == ["incoming"]
-        assert len(service_logs("tracing.agno_disabled")) == 1
+        assert not service_logs("tracing.agno_disabled")
+        assert instrumentor.is_instrumented_by_opentelemetry
+        await Agent(model=ProbeModel(), telemetry=False).arun("host-after")
+        assert len(exporter.get_finished_spans()) > 1
         summaries = service_logs("run.finished")
         assert len(summaries) == 3 + int(direct_stream)
         assert all(row["outcome"] == "success" for row in summaries)

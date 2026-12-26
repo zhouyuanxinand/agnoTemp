@@ -223,7 +223,7 @@ function Runner({ first, connection, retry, lock }: RunnerProps) {
       {/* 切到追踪查看时保留运行调试的页面，进行中的流式接收不中断。 */}
       <div hidden={view !== 'run'}>{workspace}</div>
       {(tracesVisited || traceRequest) && (
-        <TracesPanel token={token} hidden={view !== 'trace'} profile={profile} lookup={traceRequest} lock={lock} />
+        <TracesPanel requiresKey={capabilities.traceViewer} hidden={view !== 'trace'} profile={profile} lookup={traceRequest} />
       )}
     </>
   )

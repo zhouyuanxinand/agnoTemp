@@ -58,21 +58,21 @@ describe('入口能力与等待时限', () => {
   it('只接受约定的控制能力、心跳、步骤标识和运行时限', () => {
     const parse = (limit: string) => readCapabilities(new Headers({
       'X-Run-Control': 'cancel-v1', 'X-Stream-Features': 'step-id, other, keepalive',
-      'X-Run-Timeout-Seconds': limit,
+      'X-Run-Timeout-Seconds': limit, 'X-Trace-Viewer': 'bearer',
     }))
-    expect(parse('0.5')).toEqual({ canCancel: true, keepalive: true, stepIds: true, timeoutSeconds: 0.5 })
+    expect(parse('0.5')).toEqual({ canCancel: true, keepalive: true, stepIds: true, traceViewer: true, timeoutSeconds: 0.5 })
     expect(parse('off').timeoutSeconds).toBeNull()
     for (const bad of ['0', '111', '-1', 'NaN', '1e500', '30 private']) {
       expect(parse(bad).timeoutSeconds).toBeUndefined()
     }
-    expect(readCapabilities(new Headers({ 'X-Stream-Features': 'no-keepalive, no-step-id' })))
-      .toEqual({ canCancel: false, keepalive: false, stepIds: false })
+    expect(readCapabilities(new Headers({ 'X-Stream-Features': 'no-keepalive, no-step-id', 'X-Trace-Viewer': 'other' })))
+      .toEqual({ canCancel: false, keepalive: false, stepIds: false, traceViewer: false })
   })
 
   const options = {
     mode: 'stream', protocol: 'events', fields: {}, endpoints: { json: '/api/p', stream: '/api/p/events' },
     text: 'private-input', token: '', onRequest: () => {}, onEvent: () => {},
-    capabilities: { canCancel: false, keepalive: true, stepIds: false },
+    capabilities: { canCancel: false, keepalive: true, stepIds: false, traceViewer: false },
   } as const
 
   it.each(['stream', 'json'] as const)('%s 不显示已损失精度的编号，原样保留字符串编号', async (mode) => {

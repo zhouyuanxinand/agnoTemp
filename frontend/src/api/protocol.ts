@@ -16,6 +16,7 @@ export interface RunCapabilities {
   canCancel: boolean
   keepalive: boolean
   stepIds: boolean
+  traceViewer: boolean
   timeoutSeconds?: number | null
 }
 
@@ -28,6 +29,7 @@ export function readCapabilities(headers: Headers): RunCapabilities {
     canCancel: headers.get('X-Run-Control') === 'cancel-v1',
     keepalive: features.includes('keepalive'),
     stepIds: features.includes('step-id'),
+    traceViewer: headers.get('X-Trace-Viewer') === 'bearer',
     timeoutSeconds: limit === 'off' ? null
       : /^\d+(?:\.\d+)?(?:e-\d+)?$/.test(limit) && seconds > 0 && seconds <= 110 ? seconds : undefined,
   }

@@ -1,5 +1,6 @@
 model_provider: azure
 log_level: INFO
+trace_enabled: false
 
 # 生产默认在 Nginx 的 120 秒读超时之前返回明确的超时响应。
 run_timeout_seconds: 90

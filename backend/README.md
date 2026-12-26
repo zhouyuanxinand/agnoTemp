@@ -9,7 +9,7 @@ uv run --locked python -m app.main
 
 打开 [健康检查](http://127.0.0.1:7777/api/health)、[公开入口](http://127.0.0.1:7777/api/v1/catalog) 或 [接口文档](http://127.0.0.1:7777/docs)。需要热更新时，停止上面的进程并执行 `uv run --locked uvicorn app.main:app --reload --host 127.0.0.1 --port 7777 --no-access-log`。编辑提示词或 YAML 后重启进程。
 
-业务代码使用 [load_settings()](app/core/config.py) 按[配置加载顺序](../README.md#后端加载顺序)读取默认值。探针日志、追踪开关和采样率统一在 [application.yml](app/resources/application.yml) 定义。直接构造 `Settings` 时须传入 `log_health_checks`、`trace_enabled`、`trace_sample_rate`、`trace_file` 和 `content_trace_file`。
+业务代码使用 [load_settings()](app/core/config.py) 按[配置加载顺序](../README.md#后端加载顺序)读取默认值。探针日志、追踪开关和采样率统一在 [application.yml](app/resources/application.yml) 定义，生产默认值见 [application-prod.yml](app/resources/application-prod.yml)。直接构造 `Settings` 时须传入 `log_health_checks`、`trace_enabled`、`content_trace_enabled`、`trace_sample_rate`、`trace_file` 和 `content_trace_file`。
 
 ## 请求路径
 
@@ -21,7 +21,7 @@ uv run --locked python -m app.main
 | [app/api/middleware.py](app/api/middleware.py) | 服务鉴权、请求标识、表单与 AG-UI 正文检查、HTTP 访问日志与异常响应，放行已登记仪表盘来源的跨域访问 |
 | [app/api/control.py](app/api/control.py) | 单次运行登记、凭证检查与取消 |
 | [app/api/events.py](app/api/events.py) | 复用 Agno AG-UI 编码，提供 Workflow 步骤流 |
-| [app/api/traces.py](app/api/traces.py) | 启用追踪后提供 Agno 路径的追踪查询，以及按请求 ID 和追踪 ID 查询用量的接口 |
+| [app/api/traces.py](app/api/traces.py) | 显式开启内容采集并配置查看令牌后提供 Agno 路径的追踪查询，以及按请求 ID 和追踪 ID 查询用量的接口 |
 | [app/registry.py](app/registry.py) | 注册业务包，检查重复 ID、重叠路径与流式输出契约 |
 | [app/agents/factory.py](app/agents/factory.py) | 定义 `AgentSpec`，加载提示词并创建普通或流式实例 |
 | [app/agents/runner.py](app/agents/runner.py) | 分别适配原生调用与 AG-UI 流式调用 |
@@ -129,13 +129,13 @@ OpenAI 兼容模式通过 Agno `OpenAILike` 调用 `POST /chat/completions`，�
 
 用响应头 `X-Correlation-ID` 查找相同 `correlation_id` 的 JSON 事件。出现 5xx 时先找 `http.request.failed`。若已进入执行器，再看 `run.finished` 的执行结果、错误码、耗时和用量。组合调用只记录一次顶层运行。正常探针默认使用 DEBUG 级别，可设置 `AGENT_LOG_HEALTH_CHECKS=true` 切到 INFO。
 
-设置 `AGENT_LOG_LEVEL=DEBUG` 可查看模型、工具和步骤明细。追踪默认开启，注册入口并运行后自动建库；需要调整或关闭时，在所选环境的 `.env` 设置 `AGENT_TRACE_ENABLED` 并重启。在 `backend/` 运行 `uv run --locked python -m app.core.trace_report` 查看最近 100 次已采样运行。追加 `--by-protocol --by-stage` 按协议查看[各阶段耗时与模型用量](../documents/日志与可观测性规范.md#本机追踪与查询)，或单独使用 `--correlation-id=请求关联ID` 查看一次运行。
+设置 `AGENT_LOG_LEVEL=DEBUG` 可查看模型、工具和步骤明细。开发与测试环境默认开启元数据追踪。生产环境按需在所选 `.env` 设置 `AGENT_TRACE_ENABLED=true` 并重启。在 `backend/` 运行 `uv run --locked python -m app.core.trace_report` 查看最近 100 次已采样运行。追加 `--by-protocol --by-stage` 按协议查看[各阶段耗时与模型用量](../documents/日志与可观测性规范.md#本机追踪与查询)，或单独使用 `--correlation-id=请求关联ID` 查看一次运行。
 
-[追踪模块](app/core/tracing.py)独立管理 Agno SQLite 存储，空注册表或采样率为 0 时不建库。关闭追踪后，首次流式执行遇到已启用的进程级 Agno 自动插桩时，会停用该插桩并告警，保留宿主的 OpenTelemetry Provider 和平台本机追踪。详见[日志与可观测性规范](../documents/日志与可观测性规范.md)和[存储回归用例](tests/test_tracing.py)。
+[追踪模块](app/core/tracing.py)为每次公开运行生成 Trace ID，元数据和内容级记录按同一 ID 采样。空注册表、总开关关闭或采样率为 0 时不建库。服务使用独立 Provider，检测到宿主的全局 Provider 或 Agno 插桩时停用本服务的内容采集，不替换或卸载宿主组件。详见[日志与可观测性规范](../documents/日志与可观测性规范.md)和[存储回归用例](tests/test_tracing.py)。
 
-同一开关启用[内容级追踪](../documents/日志与可观测性规范.md#内容级追踪)，保存提示词、模型输出和工具入参与结果。锁定的 OpenInference Agno 插桩为 Agent、Team、Workflow、模型和工具生成带输入输出的 Span，由[追踪接口](app/api/traces.py)沿用 Agno 的 `GET /traces`、`GET /traces/{trace_id}` 和 `GET /trace_session_stats` 路径提供查询，另有 `GET /api/v1/traces/lookup` 和 `GET /api/v1/traces/usage` 返回并入的运行指标。设置 `AGENT_TRACE_DB_URL` 时写入 PostgreSQL，否则写入 `logs/traces/<环境>-content.db`。平台在导出前剔除已配置的凭据。追踪库不可用时查询接口返回 503，其余接口照常可用，见[内容级追踪用例](tests/test_content_tracing.py)。
+在总开关开启时，设置 `AGENT_CONTENT_TRACE_ENABLED=true` 才会启用[内容级追踪](../documents/日志与可观测性规范.md#内容级追踪)，保存提示词、模型输出和工具入参与结果。锁定的 OpenInference Agno 插桩为 Agent、Team、Workflow、模型和工具生成带输入输出的 Span。设置独立的 `AGENT_TRACE_API_KEY` 后，由[追踪接口](app/api/traces.py)沿用 Agno 的 `GET /traces`、`GET /traces/{trace_id}` 和 `GET /trace_session_stats` 路径提供查询，另有 `GET /api/v1/traces/lookup` 和 `GET /api/v1/traces/usage` 返回并入的运行指标。设置 `AGENT_TRACE_DB_URL` 时写入 PostgreSQL，否则写入 `logs/traces/<环境>-content.db`。平台在导出前剔除已配置的凭据。内容库连接失败、表结构不兼容或宿主已有插桩时，已开放的查询接口返回 503，其余接口照常可用，见[内容级追踪用例](tests/test_content_tracing.py)。
 
-本机追踪库不注册到 AgentOS。AgentOS 没有可查询的数据库时，服务和 OpenAPI 均不提供原生追踪与指标路由；启用追踪后只增加上文的追踪查询路径。项目自行接入 AgentOS 数据库后，保留框架的原生路由，发布前需核对鉴权和数据范围。
+追踪库不注册到 AgentOS。业务单独绑定会话库可以开放相应的原生历史和指标接口，追踪查询始终只从独立内容库读取，使用查看令牌。
 
 ## 测试分包
 

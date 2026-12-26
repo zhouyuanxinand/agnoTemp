@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections import Counter
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from time import perf_counter
@@ -17,12 +17,17 @@ from agno.team import Team
 from agno.workflow import Workflow
 from anyio import CancelScope
 from openai import APITimeoutError
-from openinference.instrumentation import suppress_tracing
 from pydantic import ValidationError
 
-from app.core import observability
-from app.core.observability import guard_stream_tracing, log_event, request_context
-from app.core.tracing import finish_span, record_detail, record_outcome, start_run
+from app.core.observability import log_event, request_context
+from app.core.tracing import (
+    capture_context,
+    finish_span,
+    isolated_stream,
+    record_detail,
+    record_outcome,
+    start_run,
+)
 
 from .deadline import expired_budget
 
@@ -64,7 +69,7 @@ class RunStats:
         token = active_run.set(self)
         try:
             # 内容级追踪关闭时保持隔离，运行期间不产生自动采集。启用后由插桩写入追踪库。
-            with suppress_tracing() if not observability.content_tracing_enabled else nullcontext():
+            with capture_context():
                 yield
         except asyncio.CancelledError as exc:
             # 只将本次显式取消转换为终态。连接断开和外层超时仍由 ASGI 处理。
@@ -113,10 +118,9 @@ class RunStats:
             )
 
     async def events(self, invoke, *args, **kwargs):
-        guard_stream_tracing()
         # 只在消费上游时绑定上下文。跨任务关闭异步生成器不能复用上次 yield 的令牌。
         with self.capture():
-            source = aiter(invoke(*args, stream=True, **kwargs))
+            source = aiter(isolated_stream(invoke(*args, stream=True, **kwargs)))
         end = object()
         try:
             while True:

@@ -68,7 +68,7 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-function tracing(options: { list?: number | 'invalid'; usage?: boolean } = {}) {
+function tracing(options: { list?: number | 'invalid'; usage?: false | 401 | 503 | 'invalid' } = {}) {
   serve((url) => {
     if (url.startsWith('/traces?')) {
       if (options.list === 404 || options.list === 503) return Response.json({}, { status: options.list })
@@ -78,7 +78,10 @@ function tracing(options: { list?: number | 'invalid'; usage?: boolean } = {}) {
     if (url === '/traces/' + traceId) return Response.json({ ...summary, tree, session_id: 'thread-1' })
     if (url === '/traces/' + otherId) return Response.json({ ...summary, trace_id: otherId, name: 'beta.arun', status: 'ERROR', tree: [] })
     if (url === '/api/v1/traces/usage?trace_id=' + traceId) {
-      return options.usage === false ? Response.json({}, { status: 404 }) : Response.json(usage)
+      if (options.usage === false) return Response.json({}, { status: 404, headers: { 'X-Error-Code': 'TRACE_NOT_FOUND' } })
+      if (options.usage === 'invalid') return Response.json({ trace_id: 'private-broken' })
+      if (options.usage) return Response.json({}, { status: options.usage })
+      return Response.json(usage)
     }
     if (url === '/api/v1/traces/lookup?correlation_id=trace-01') return Response.json(usage)
     if (url.startsWith('/api/v1/traces/lookup?')) {
@@ -129,7 +132,7 @@ describe('追踪查看页', () => {
     })
     // 只有一页时不能继续向后翻页。
     expect((within(view).getByRole('button', { name: '下一页' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(within(view).queryByText('服务未启用追踪')).toBeNull()
+    expect(within(view).queryByText('服务未开放追踪查看')).toBeNull()
     // 视图切换位于顶栏，切换后运行调试区恢复显示，追踪页面保留但被隐藏。
     await user.click(screen.getByText('运行调试'))
     expect(document.querySelector<HTMLElement>('main.traces')?.hidden).toBe(true)
@@ -170,6 +173,7 @@ describe('追踪查看页', () => {
 
   it('从运行诊断按请求 ID 打开追踪，令牌只出现在请求头', async () => {
     request.mockImplementationOnce(() => Promise.resolve(Response.json({ ...health, auth_required: true })))
+    request.mockImplementationOnce(() => Promise.resolve(Response.json([entry], { headers: { 'X-Trace-Viewer': 'bearer' } })))
     serve((url, init) => {
       if (url === '/api/alpha/agui') {
         const { runId, threadId } = JSON.parse(String(init?.body))
@@ -199,15 +203,25 @@ describe('追踪查看页', () => {
     await screen.findByText('已完成')
     await user.click(screen.getByRole('button', { name: '运行诊断' }))
     await user.click(screen.getByRole('button', { name: '查看追踪' }))
+    const input = await screen.findByLabelText('追踪查看令牌')
+    expect(urls().some((url) => url.includes('/traces'))).toBe(false)
+    fireEvent.change(input, { target: { value: 'viewer-key' } })
+    await user.click(screen.getByRole('button', { name: '打开追踪' }))
     const view = await screen.findByRole('main', { name: '追踪查看' })
     await waitFor(() => expect(within(view).getByRole('region', { name: '追踪详情' }).textContent).toContain('alpha.arun'))
     expect(urls()).toContain('/api/v1/traces/lookup?correlation_id=trace-01')
     const traceCalls = request.mock.calls.filter(([input]) => String(input).includes('/traces'))
     expect(traceCalls.length).toBeGreaterThan(2)
     for (const [, init] of traceCalls) {
-      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer private-token')
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer viewer-key')
     }
     expect(urls().join(' ')).not.toContain('private-token')
+    expect(urls().join(' ')).not.toContain('viewer-key')
+    const run = request.mock.calls.find(([input]) => String(input).includes('/api/alpha/agui'))
+    expect(new Headers(run?.[1]?.headers).get('Authorization')).toBe('Bearer private-token')
+    await user.click(within(view).getByRole('button', { name: '锁定追踪' }))
+    expect(screen.queryByRole('region', { name: '追踪详情' })).toBeNull()
+    expect((screen.getByLabelText('追踪查看令牌') as HTMLInputElement).value).toBe('')
     // 运行诊断里不出现追踪中的输入输出。
     expect(screen.getByRole('region', { name: '本次运行诊断', hidden: true }).textContent).not.toContain('返回内容')
   })
@@ -216,9 +230,12 @@ describe('追踪查看页', () => {
     tracing({ list: 404 })
     let user = await setup()
     let view = await openTraces(user)
-    expect(await within(view).findByText('服务未启用追踪')).toBeTruthy()
+    expect(await within(view).findByText('服务未开放追踪查看')).toBeTruthy()
     // 写明当前环境的环境文件，以及没有该文件时从哪个模板复制。
     expect(view.textContent).toContain('AGENT_TRACE_ENABLED=true')
+    expect(view.textContent).toContain('AGENT_CONTENT_TRACE_ENABLED=true')
+    expect(view.textContent).toContain('AGENT_TRACE_API_KEY')
+    expect(view.textContent).toContain('保存输入和输出')
     expect(view.textContent).toContain('backend/app/config/dev.env')
     expect(view.textContent).toContain('dev.env.example')
     cleanup()
@@ -234,6 +251,31 @@ describe('追踪查看页', () => {
     view = await openTraces(user)
     expect(await within(view).findByText(/追踪数据不符合约定/)).toBeTruthy()
     expect(view.textContent).not.toContain('private-broken')
+  })
+
+  it.each([503, 'invalid'] as const)('用量查询失败 %s 时提示原因并保留调用树', async (status) => {
+    tracing({ usage: status })
+    const user = await setup()
+    const view = await openTraces(user)
+    await user.click(await within(view).findByRole('button', { name: 'alpha.arun' }))
+    const detail = within(view).getByRole('region', { name: '追踪详情' })
+    expect(await within(detail).findByText('用量查询失败')).toBeTruthy()
+    expect(detail.textContent).toContain(status === 503 ? '存储未启用或暂时不可用' : '数据不符合约定')
+    expect(detail.textContent).toContain('本次运行的输入与输出')
+    expect(detail.textContent).not.toContain('private-broken')
+    expect(detail.textContent).not.toContain('没有并入用量记录')
+  })
+
+  it('用量返回 401 时清除追踪并且不锁定业务页面', async () => {
+    tracing({ usage: 401 })
+    const user = await setup()
+    const view = await openTraces(user)
+    await user.click(await within(view).findByRole('button', { name: 'alpha.arun' }))
+    expect(await screen.findByLabelText('追踪查看令牌')).toBeTruthy()
+    expect(screen.getByText(/HTTP 401/)).toBeTruthy()
+    expect(screen.queryByRole('region', { name: '追踪详情' })).toBeNull()
+    await user.click(screen.getByText('运行调试'))
+    expect(screen.getByRole('button', { name: '运行 Agent' })).toBeTruthy()
   })
 
   it('按请求 ID 查找，找不到时不改动当前选择', async () => {
@@ -253,11 +295,11 @@ describe('追踪查看页', () => {
     expect(within(view).getByText(/这条追踪没有并入用量记录/)).toBeTruthy()
   })
 
-  it('服务未启用追踪时，按请求 ID 查找只由横幅说明原因，不重复弹出提示', async () => {
+  it('服务未开放追踪查看时，按请求 ID 查找只由横幅说明原因，不重复弹出提示', async () => {
     tracing({ list: 404 })
     const user = await setup()
     const view = await openTraces(user)
-    expect(await within(view).findByText('服务未启用追踪')).toBeTruthy()
+    expect(await within(view).findByText('服务未开放追踪查看')).toBeTruthy()
     const search = within(view).getByRole('searchbox', { name: '按请求 ID 查找追踪' })
     await user.type(search, 'trace-01')
     await user.click(within(view).getByRole('button', { name: /查\s*找/ }))
@@ -265,7 +307,7 @@ describe('追踪查看页', () => {
     // 等查找请求处理完毕，同一原因不应再出现第二条提示。
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
     expect(screen.queryByText(/没有找到该请求的追踪/)).toBeNull()
-    expect(within(view).getByText('服务未启用追踪')).toBeTruthy()
+    expect(within(view).getByText('服务未开放追踪查看')).toBeTruthy()
   })
 
   it('列表已提示存储不可用时，查找失败不再重复弹出', async () => {

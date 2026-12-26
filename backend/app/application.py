@@ -22,18 +22,14 @@ from .models import check_model_access
 from .registry import build_registry
 
 
-def _hide_unavailable_routes(
-    app: FastAPI, agent_os: AgentOS, *, platform_traces: bool = False
-) -> None:
+def _hide_unavailable_routes(app: FastAPI, agent_os: AgentOS) -> None:
     # Agno 2.5.5 无条件装配存储路由。按框架模块筛选，保留平台自定义路径和执行接口。
-    disabled = set()
+    # 避免会话库提供绕过查看令牌的原生追踪查询路径。
+    disabled = {"traces"}
     if not agent_os.dbs:
-        disabled.update({"session", "memory", "evals", "database", "metrics", "traces"})
+        disabled.update({"session", "memory", "evals", "database", "metrics"})
     if not agent_os.knowledge_instances:
         disabled.add("knowledge")
-    if platform_traces:
-        # 追踪查询统一由平台从内容级追踪库提供，避免与组件自带的会话库路由重复。
-        disabled.add("traces")
 
     def available(route) -> bool:
         module = getattr(getattr(route, "endpoint", None), "__module__", "")
@@ -54,7 +50,8 @@ def _hide_unavailable_routes(
 def create_app(settings: Settings) -> FastAPI:
     configure_agno_logging()
     registry = build_registry(settings)
-    tracing_on = bool(registry) and settings.trace_enabled and bool(settings.trace_sample_rate)
+    tracing_on = bool(registry) and settings.collect_content
+    viewer = tracing_on and settings.trace_api_key is not None
     # 只登记追踪库对象，连接在启动时检查。关闭追踪时不提供查询接口。
     trace_db = trace_database(settings) if tracing_on else None
 
@@ -121,15 +118,16 @@ def create_app(settings: Settings) -> FastAPI:
             base_app=base,
             on_route_conflict="error",
             settings=AgnoAPISettings(env=settings.profile, docs_enabled=docs, os_security_key=None),
-            cors_allowed_origins=list(settings.trace_dashboard_origins),
             telemetry=False,
             tracing=False,
         )
+        # Agno 会合并默认域名。平台只在追踪查询路径上按环境配置授权跨域。
+        os.cors_allowed_origins = []
         app = os.get_app()
-        _hide_unavailable_routes(app, os, platform_traces=tracing_on)
+        _hide_unavailable_routes(app, os)
         app.state.active_runs = {}
         # 追踪库只用于查询，不作为 AgentOS 的默认会话库。路由在筛选之后登记，沿用 Agno 的路径。
-        if tracing_on:
+        if viewer:
             app.state.trace_store = None
             app.include_router(traces_router(trace_db))
         for kind in sorted({entry.kind for entry in registry}):
@@ -159,7 +157,9 @@ def create_app(settings: Settings) -> FastAPI:
     protocols = {entry.json_path: "json" for entry in registry}
     protocols.update({entry.stream_path: entry.catalog_item().protocol for entry in registry})
     native = {f"/{entry.kind}s/{entry.component.id}/runs": entry.component for entry in registry}
-    app.add_middleware(RequestMiddleware, settings=settings, protocols=protocols, native=native)
+    app.add_middleware(
+        RequestMiddleware, settings=settings, protocols=protocols, native=native, viewer=viewer
+    )
     # 本机构建后由 FastAPI 提供调试台，镜像中静态文件由 Nginx 提供。
     home = APP_DIR.parent.parent / "frontend/dist"
     if (home / "index.html").is_file():

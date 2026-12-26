@@ -58,6 +58,8 @@ def api_router(settings: Settings, registry: list[Entry]) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         if items:
             response.headers["X-Run-Control"] = "cancel-v1"
+            if settings.collect_content and settings.trace_api_key:
+                response.headers["X-Trace-Viewer"] = "bearer"
             features = ["keepalive"]
             if any(item.protocol == "events" for item in items):
                 features.append("step-id")

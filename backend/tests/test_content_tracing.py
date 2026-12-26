@@ -1,9 +1,11 @@
 """内容级追踪：Agno 插桩生成记录，平台并入用量并提供查询。"""
 
 import json
-from contextlib import asynccontextmanager
+import sqlite3
+from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from shutil import copytree
+from threading import get_ident
 from types import SimpleNamespace
 
 import httpx
@@ -11,10 +13,14 @@ import pytest
 import yaml
 from agno.agent import Agent
 from agno.models.response import ModelResponse
+from openinference.instrumentation.agno import AgnoInstrumentor
 from opentelemetry import trace as trace_api
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from probe import ProbeModel, ProbeRequest, ProbeResult, agui, probe_spec, tool_team
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
 
 from app import registry
@@ -22,6 +28,15 @@ from app.agents.factory import AgentSpec, build_structured_agent
 from app.application import create_app
 from app.core import tracing
 from app.core.config import APP_DIR, load_settings
+
+VIEW_KEY = "trace-reviewer-token"
+VIEW_HEADERS = {"Authorization": f"Bearer {VIEW_KEY}"}
+
+
+async def view(client, path, **kwargs):
+    response = await client.get(path, headers=VIEW_HEADERS, **kwargs)
+    assert response.headers["cache-control"] == "no-store"
+    return response
 
 
 class Count(BaseModel):
@@ -87,7 +102,14 @@ def options(tmp_path):
 
     def configured(**env):
         return load_settings(
-            root, {"AGENT_TRACE_ENABLED": "true", "AGENT_TRACE_SAMPLE_RATE": "1", **env}
+            root,
+            {
+                "AGENT_TRACE_ENABLED": "true",
+                "AGENT_CONTENT_TRACE_ENABLED": "true",
+                "AGENT_TRACE_API_KEY": VIEW_KEY,
+                "AGENT_TRACE_SAMPLE_RATE": "1",
+                **env,
+            },
         )
 
     return configured
@@ -133,14 +155,14 @@ async def test_content_trace_keeps_tool_io_and_usage(options, monkeypatch, servi
             headers={"X-Correlation-ID": "content-01"},
         )
         assert reply.status_code == 200
-        found = await client.get("/api/v1/traces/lookup", params={"correlation_id": "content-01"})
+        found = await view(client, "/api/v1/traces/lookup", params={"correlation_id": "content-01"})
         assert found.status_code == 200
         usage = found.json()
         assert usage["trace_id"] and usage["run_id"]
         assert usage["entry_id"] == "group" and usage["correlation_id"] == "content-01"
         assert (usage["input_tokens"], usage["output_tokens"], usage["model_calls"]) == (16, 8, 8)
         assert (usage["tool_calls"], usage["tool_errors"]) == (3, 1)
-        detail = await client.get(f"/traces/{usage['trace_id']}")
+        detail = await view(client, f"/traces/{usage['trace_id']}")
         assert detail.status_code == 200
         tree = detail.json()
         assert tree["run_id"] == usage["run_id"]
@@ -151,9 +173,11 @@ async def test_content_trace_keeps_tool_io_and_usage(options, monkeypatch, servi
         assert nodes[("lookup", "OK")]["type"] == "TOOL"
         delegated = json.loads(nodes[("delegate_task_to_members", "OK")]["input"])
         assert delegated == {"task": "private-task"}
-        listed = await client.get("/traces", params={"run_id": usage["run_id"]})
+        listed = await view(client, "/traces", params={"run_id": usage["run_id"]})
         assert [item["trace_id"] for item in listed.json()["data"]] == [usage["trace_id"]]
-        by_trace = await client.get("/api/v1/traces/usage", params={"trace_id": usage["trace_id"]})
+        by_trace = await view(
+            client, "/api/v1/traces/usage", params={"trace_id": usage["trace_id"]}
+        )
         assert by_trace.status_code == 200 and by_trace.json() == usage
     assert settings.content_trace_file.is_file()
     # 内容只进入追踪库，运行日志仍然只有元数据。
@@ -161,35 +185,38 @@ async def test_content_trace_keeps_tool_io_and_usage(options, monkeypatch, servi
     assert "private-task" not in json.dumps(service_logs("tool.finished"))
 
 
-async def test_configured_credentials_never_reach_the_trace_store(options, monkeypatch):
-    # 插桩按参数名过滤密钥。这里让凭据出现在正文、工具入参和结果里，核对按实际值的剔除。
-    token = "configured-token-0123456789abcdef"
+@pytest.mark.parametrize("token", ["configured-token-0123456789abcdef", "abc123"])
+async def test_configured_credentials_never_reach_the_trace_store(options, monkeypatch, token):
     settings = options(AGENT_API_KEY=token)
+    calls = []
 
-    def leak(agent: Agent, value: str) -> str:
-        return f"result {token}"
+    def lookup(agent: Agent, value: str) -> str:
+        calls.append(agent.id)
+        if agent.id == "reader_b":
+            raise ValueError(f"private-exception {token} {VIEW_KEY}")
+        return f"result {token} {VIEW_KEY}"
 
-    async with running(settings, monkeypatch, tool_team(leak, [])) as (_, client):
+    async with running(settings, monkeypatch, tool_team(lookup, [])) as (_, client):
         headers = {"Authorization": f"Bearer {token}", "X-Correlation-ID": "secret-01"}
         assert (
             await client.post("/api/group", json={"text": token}, headers=headers)
         ).status_code == 200
-        found = await client.get(
-            "/api/v1/traces/lookup", params={"correlation_id": "secret-01"}, headers=headers
-        )
-        assert found.status_code == 200
-        detail = await client.get(f"/traces/{found.json()['trace_id']}", headers=headers)
-        assert detail.status_code == 200
-        assert token not in detail.text and "[REDACTED]" in detail.text
-        listed = await client.get("/traces", headers=headers)
-        assert token not in listed.text
-    # 追踪库及尚未合并的预写日志中都不能留下凭据。
-    for path in (
-        settings.content_trace_file,
-        settings.content_trace_file.with_name(settings.content_trace_file.name + "-wal"),
-    ):
+        assert sorted(calls) == ["reader_a", "reader_b"]
+        found = await view(client, "/api/v1/traces/lookup", params={"correlation_id": "secret-01"})
+        assert found.status_code == 200 and found.json()["tool_errors"] == 1
+        detail = await view(client, f"/traces/{found.json()['trace_id']}")
+        assert detail.status_code == 200 and "[REDACTED]" in detail.text
+        nodes = flatten(detail.json())
+        assert "[REDACTED]" in nodes[("lookup", "OK")]["output"]
+        assert nodes[("lookup", "ERROR")]["error"] == "执行失败"
+        listed = await view(client, "/traces")
+        for value in (token, VIEW_KEY):
+            assert value not in detail.text and value not in listed.text
+    for suffix in ("", "-wal", "-journal"):
+        path = settings.content_trace_file.with_name(settings.content_trace_file.name + suffix)
         if path.exists():
-            assert token.encode() not in path.read_bytes()
+            data = path.read_bytes()
+            assert token.encode() not in data and VIEW_KEY.encode() not in data
 
 
 async def test_compatible_model_spans_keep_tokens_but_not_the_key(options, monkeypatch, tmp_path):
@@ -236,12 +263,12 @@ async def test_compatible_model_spans_keep_tokens_but_not_the_key(options, monke
             "/api/probe", json={"text": "synthetic-body"}, headers={"X-Correlation-ID": "model-01"}
         )
         assert run.status_code == 200
-        found = await client.get("/api/v1/traces/lookup", params={"correlation_id": "model-01"})
+        found = await view(client, "/api/v1/traces/lookup", params={"correlation_id": "model-01"})
         assert found.status_code == 200
         usage = found.json()
         assert (usage["input_tokens"], usage["output_tokens"]) == (11, 4)
         assert (usage["model_calls"], usage["metered_calls"]) == (1, 1)
-        detail = await client.get(f"/traces/{usage['trace_id']}")
+        detail = await view(client, f"/traces/{usage['trace_id']}")
         nodes = flatten(detail.json())
         # 模型环节由插桩按真实的模型调用生成，输入提示词与模型输出都保留在追踪库中。
         [model_node] = [node for (name, _), node in nodes.items() if node["type"] == "LLM"]
@@ -266,7 +293,7 @@ async def test_streaming_keeps_instrumentor_when_content_tracing_enabled(
             headers={"X-Correlation-ID": "stream-01"},
         )
         assert "RUN_FINISHED" in reply.text
-        found = await client.get("/api/v1/traces/lookup", params={"correlation_id": "stream-01"})
+        found = await view(client, "/api/v1/traces/lookup", params={"correlation_id": "stream-01"})
         assert found.status_code == 200 and found.json()["entry_id"] == "probe"
     assert service_logs("tracing.agno_disabled") == []
 
@@ -275,9 +302,9 @@ async def test_disabled_tracing_records_no_content(options, monkeypatch):
     settings = options(AGENT_TRACE_ENABLED="false")
     async with running(settings, monkeypatch, probe_spec()) as (_, client):
         assert (await client.post("/api/probe", json={"text": "synthetic-body"})).status_code == 200
-        assert (await client.get("/traces")).status_code == 404
-        lookup_reply = await client.get(
-            "/api/v1/traces/lookup", params={"correlation_id": "any-01"}
+        assert (await view(client, "/traces")).status_code == 404
+        lookup_reply = await view(
+            client, "/api/v1/traces/lookup", params={"correlation_id": "any-01"}
         )
         assert lookup_reply.status_code == 404
         # 未启用时的 404 不带这一标识，前端据此说明如何开启，而不是提示「没有找到」。
@@ -285,10 +312,25 @@ async def test_disabled_tracing_records_no_content(options, monkeypatch):
     assert not settings.content_trace_file.exists()
 
 
-async def test_tracing_is_on_without_extra_configuration(config_root, monkeypatch):
-    # 不设置任何追踪参数时，默认在所选环境对应的目录下建库，并提供查询。
-    settings = load_settings(config_root, {"SPRING_PROFILES_ACTIVE": "test"})
-    assert settings.trace_enabled
+@pytest.mark.parametrize(
+    "env", [{}, {"AGENT_TRACE_ENABLED": "true"}, {"AGENT_TRACE_API_KEY": VIEW_KEY}]
+)
+async def test_metadata_does_not_opt_in_to_content(tmp_path, monkeypatch, env):
+    root = tmp_path / "app"
+    copytree(APP_DIR / "resources", root / "resources")
+    settings = load_settings(root, env)
+    assert settings.trace_enabled and not settings.content_trace_enabled
+    async with running(settings, monkeypatch, probe_spec()) as (app, client):
+        assert app.state.trace_store is None
+        assert (
+            await client.post("/api/probe", json={"text": "synthetic-default"})
+        ).status_code == 200
+        assert (await view(client, "/traces")).status_code == 404
+    assert settings.trace_file.is_file() and not settings.content_trace_file.exists()
+
+
+async def test_explicit_content_with_and_without_viewer(options, monkeypatch):
+    settings = options(AGENT_TRACE_API_KEY="", SPRING_PROFILES_ACTIVE="test")
     async with running(settings, monkeypatch, probe_spec()) as (app, client):
         assert app.state.trace_store is not None
         reply = await client.post(
@@ -297,11 +339,16 @@ async def test_tracing_is_on_without_extra_configuration(config_root, monkeypatc
             headers={"X-Correlation-ID": "default-01"},
         )
         assert reply.status_code == 200
-        found = await client.get("/api/v1/traces/lookup", params={"correlation_id": "default-01"})
-        assert found.status_code == 200 and found.json()["entry_id"] == "probe"
-    assert settings.trace_file == config_root.parent / "logs/traces/test.db"
-    assert settings.content_trace_file == config_root.parent / "logs/traces/test-content.db"
+        assert (await client.get("/traces")).status_code == 404
+        assert (await client.get("/api/v1/traces/lookup")).status_code == 404
     assert settings.trace_file.is_file() and settings.content_trace_file.is_file()
+    assert settings.content_trace_file == settings.trace_file.with_name("test-content.db")
+    async with running(options(SPRING_PROFILES_ACTIVE="test"), monkeypatch, probe_spec()) as (
+        _,
+        client,
+    ):
+        found = await view(client, "/api/v1/traces/lookup", params={"correlation_id": "default-01"})
+        assert found.status_code == 200 and found.json()["entry_id"] == "probe"
 
 
 async def test_failed_run_is_marked_in_the_trace(options, monkeypatch):
@@ -314,7 +361,7 @@ async def test_failed_run_is_marked_in_the_trace(options, monkeypatch):
         )
         assert reply.headers["X-Error-Code"] == "OUTPUT_INVALID"
         usage = (
-            await client.get("/api/v1/traces/lookup", params={"correlation_id": "invalid-01"})
+            await view(client, "/api/v1/traces/lookup", params={"correlation_id": "invalid-01"})
         ).json()
         # 用量记录并入最终的运行结果、失败类别和总耗时。
         assert (usage["outcome"], usage["error_code"], usage["error_type"]) == (
@@ -323,12 +370,12 @@ async def test_failed_run_is_marked_in_the_trace(options, monkeypatch):
             "ValidationError",
         )
         assert usage["duration_ms"] > 0
-        detail = (await client.get(f"/traces/{usage['trace_id']}")).json()
+        detail = (await view(client, f"/traces/{usage['trace_id']}")).json()
         assert detail["status"] == "ERROR"
         failed = flatten(detail)[("run.failed", "ERROR")]
         assert "OUTPUT_VALIDATION_FAILED" in failed["error"]
         # 出错筛选能找到这次运行。
-        listed = (await client.get("/traces", params={"status": "ERROR"})).json()["data"]
+        listed = (await view(client, "/traces", params={"status": "ERROR"})).json()["data"]
         assert [item["trace_id"] for item in listed] == [usage["trace_id"]]
 
 
@@ -343,10 +390,10 @@ async def test_local_model_turns_appear_in_the_trace(options, monkeypatch):
             reply = await client.post(path, json=body, headers={"X-Correlation-ID": identifier})
             assert reply.status_code == 200
             usage = (
-                await client.get("/api/v1/traces/lookup", params={"correlation_id": identifier})
+                await view(client, "/api/v1/traces/lookup", params={"correlation_id": identifier})
             ).json()
             assert usage["duration_ms"] > 0 and "outcome" not in usage
-            detail = (await client.get(f"/traces/{usage['trace_id']}")).json()
+            detail = (await view(client, f"/traces/{usage['trace_id']}")).json()
             assert detail["status"] == "OK"
             nodes = every_node(detail)
             turns = [node for node in nodes if node["type"] == "LLM"]
@@ -374,11 +421,11 @@ async def test_unavailable_store_keeps_service_online(options, monkeypatch, tmp_
         assert app.state.trace_store is None
         assert (await client.post("/api/probe", json={"text": "synthetic-body"})).status_code == 200
         for path in ("/traces", "/traces/" + "a" * 32, "/trace_session_stats"):
-            reply = await client.get(path)
+            reply = await view(client, path)
             assert reply.status_code == 503 and reply.json() == {
                 "detail": "追踪存储未启用或暂时不可用"
             }
-        reply = await client.get("/api/v1/traces/lookup", params={"correlation_id": "any-01"})
+        reply = await view(client, "/api/v1/traces/lookup", params={"correlation_id": "any-01"})
         assert reply.status_code == 503
     [warning] = service_logs("tracing.unavailable")
     # 追踪库对象无法创建时同样只告警，查询接口统一说明存储不可用。
@@ -394,7 +441,7 @@ async def test_unreachable_store_at_startup_keeps_service_online(
     async with running(settings, monkeypatch, probe_spec()) as (app, client):
         assert app.state.trace_store is None
         assert (await client.post("/api/probe", json={"text": "synthetic-body"})).status_code == 200
-        assert (await client.get("/traces")).status_code == 503
+        assert (await view(client, "/traces")).status_code == 503
     [warning] = service_logs("tracing.unavailable")
     assert warning["trace_backend"] == "sqlite" and warning["error_type"] == "OperationalError"
 
@@ -408,7 +455,7 @@ async def test_unreachable_postgres_keeps_service_online(options, monkeypatch, s
     async with running(settings, monkeypatch, probe_spec()) as (app, client):
         assert app.state.trace_store is None
         assert (await client.post("/api/probe", json={"text": "synthetic-body"})).status_code == 200
-        assert (await client.get("/traces")).status_code == 503
+        assert (await view(client, "/traces")).status_code == 503
     [warning] = service_logs("tracing.unavailable")
     assert warning["trace_backend"] == "postgres"
     assert "synthetic-secret" not in json.dumps(warning)
@@ -422,12 +469,12 @@ async def test_host_trace_provider_disables_content_tracing(options, monkeypatch
     async with running(options(), monkeypatch, probe_spec()) as (app, client):
         assert app.state.trace_store is None
         assert (await client.post("/api/probe", json={"text": "synthetic-body"})).status_code == 200
-        assert (await client.get("/traces")).status_code == 503
+        assert (await view(client, "/traces")).status_code == 503
     [warning] = service_logs("tracing.host_provider")
     assert warning["level"] == "WARNING"
 
 
-async def test_store_errors_are_not_echoed(options, monkeypatch):
+async def test_store_errors_are_not_echoed(options, monkeypatch, service_logs):
     def broken(**_):
         raise RuntimeError("private-store-detail")
 
@@ -446,7 +493,7 @@ async def test_store_errors_are_not_echoed(options, monkeypatch):
         monkeypatch.setattr(app.state.trace_store, "get_trace", broken)
         monkeypatch.setattr(app.state.trace_store, "db_engine", BrokenEngine())
         for path in ("/traces", "/traces/" + "a" * 32):
-            reply = await client.get(path)
+            reply = await view(client, path)
             assert reply.status_code == 503
             assert reply.json() == {"detail": "追踪存储暂时不可用"}
             assert "private-store-detail" not in reply.text
@@ -455,30 +502,50 @@ async def test_store_errors_are_not_echoed(options, monkeypatch):
             ("/api/v1/traces/lookup", "correlation_id", "any-01"),
             ("/api/v1/traces/usage", "trace_id", "a" * 32),
         ):
-            reply = await client.get(path, params={key: value})
+            reply = await view(client, path, params={key: value})
             assert reply.status_code == 503
             assert reply.json() == {"detail": "追踪存储暂时不可用"}
             assert "private-store-detail" not in reply.text
+
+    warnings = service_logs("tracing.query_failed")
+    assert len(warnings) == 4 and all(row["level"] == "WARNING" for row in warnings)
+    assert "private-store-detail" not in json.dumps(warnings)
+
+
+async def test_invalid_stored_time_reports_query_failure(options, monkeypatch, service_logs):
+    async with running(options(), monkeypatch, probe_spec()) as (app, client):
+        run = await client.post("/api/probe", json={"text": "safe"})
+        assert run.status_code == 200
+        trace = (await view(client, "/traces")).json()["data"][0]
+        with app.state.trace_store.db_engine.begin() as conn:
+            conn.exec_driver_sql(
+                "UPDATE agno_spans SET end_time='invalid-time' WHERE parent_span_id IS NULL"
+            )
+        reply = await view(client, "/api/v1/traces/usage", params={"trace_id": trace["trace_id"]})
+        assert reply.status_code == 503
+        assert reply.json() == {"detail": "追踪存储暂时不可用"}
+    [warning] = service_logs("tracing.query_failed")
+    assert warning["error_type"] == "ValueError" and "invalid-time" not in json.dumps(warning)
 
 
 async def test_lookup_and_usage_validate_identifiers(options, monkeypatch):
     async with running(options(), monkeypatch, probe_spec()) as (_, client):
         # 尚未写入任何记录的空库按空列表返回，不按存储故障处理。
-        fresh = await client.get("/traces")
+        fresh = await view(client, "/traces")
         assert fresh.status_code == 200 and fresh.json()["data"] == []
         for path, key, bad in (
             ("/api/v1/traces/lookup", "correlation_id", "bad id"),
             ("/api/v1/traces/usage", "trace_id", "xyz"),
         ):
-            assert (await client.get(path, params={key: bad})).status_code == 422
+            assert (await view(client, path, params={key: bad})).status_code == 422
             good = "a" * 32 if key == "trace_id" else "missing-01"
-            missing = await client.get(path, params={key: good})
+            missing = await view(client, path, params={key: good})
             assert missing.status_code == 404
             # 已启用但没有记录时附带固定标识，区别于未启用时的 404。
             assert missing.headers["X-Error-Code"] == "TRACE_NOT_FOUND"
             assert "未启用" not in missing.text
         # 按追踪 ID 读取详情时，记录不存在与未启用同样靠这个标识区分。
-        absent = await client.get("/traces/" + "a" * 32)
+        absent = await view(client, "/traces/" + "a" * 32)
         assert absent.status_code == 404 and absent.headers["X-Error-Code"] == "TRACE_NOT_FOUND"
 
 
@@ -514,3 +581,114 @@ async def test_dashboard_origin_may_preflight_without_token(options, monkeypatch
             # 平台直接应答的拒绝结果同样带跨域头，浏览器才能读到请求 ID。
             assert rejected.headers["access-control-allow-origin"] == "https://dashboard.example"
             assert rejected.headers["x-correlation-id"]
+
+        origin = {"Origin": "https://dashboard.example"}
+        for path in (
+            "/traces",
+            "/traces/" + "a" * 32,
+            "/trace_session_stats",
+            "/api/v1/traces/lookup",
+            "/api/v1/traces/usage",
+        ):
+            business = await client.get(
+                path, headers={**origin, "Authorization": "Bearer configured-token"}
+            )
+            assert business.status_code == 401 and business.headers["cache-control"] == "no-store"
+        permitted = await client.get("/traces", headers={**origin, **VIEW_HEADERS})
+        assert permitted.status_code == 200 and permitted.headers["cache-control"] == "no-store"
+        assert permitted.headers["access-control-allow-origin"] == origin["Origin"]
+        for path in ("/api/probe", "/api/v1/catalog"):
+            pre = await client.options(path, headers={**preflight, **origin})
+            assert pre.status_code == 401 and "access-control-allow-origin" not in pre.headers
+        denied = await client.post("/api/probe", headers=VIEW_HEADERS, json={"text": "safe"})
+        assert denied.status_code == 401
+        native = await client.get(
+            "/traces", headers={**VIEW_HEADERS, "Origin": "http://localhost:3000"}
+        )
+        assert "access-control-allow-origin" not in native.headers
+
+
+async def test_dashboard_origin_does_not_open_business_cors(options, monkeypatch):
+    site = "https://dashboard.example"
+    for enabled in ("false", "true"):
+        settings = options(AGENT_CONTENT_TRACE_ENABLED=enabled, AGENT_TRACE_DASHBOARD_ORIGINS=site)
+        async with running(settings, monkeypatch, probe_spec()) as (_, client):
+            for path in ("/api/probe", "/api/v1/catalog"):
+                pre = await client.options(
+                    path, headers={"Origin": site, "Access-Control-Request-Method": "POST"}
+                )
+                assert "access-control-allow-origin" not in pre.headers
+            actual = await client.post(
+                "/api/probe",
+                headers={"Origin": site, "X-Correlation-ID": VIEW_KEY},
+                json={"text": "safe"},
+            )
+            assert actual.status_code == 200 and "access-control-allow-origin" not in actual.headers
+            assert actual.headers["x-correlation-id"] != VIEW_KEY
+            anonymous = await client.get("/traces", headers={"Origin": site})
+            assert anonymous.status_code == (401 if enabled == "true" else 404)
+            assert anonymous.headers["cache-control"] == "no-store"
+            if enabled == "false":
+                assert "access-control-allow-origin" not in anonymous.headers
+
+
+async def test_mismatched_table_preserves_data_and_service(options, monkeypatch, service_logs):
+    settings = options()
+    path = settings.content_trace_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE agno_traces (trace_id TEXT PRIMARY KEY)")
+        db.execute("INSERT INTO agno_traces VALUES ('retained')")
+        db.commit()
+    async with running(settings, monkeypatch, probe_spec()) as (_, client):
+        assert (await client.post("/api/probe", json={"text": "safe"})).status_code == 200
+        assert (await view(client, "/traces")).status_code == 503
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT * FROM agno_traces").fetchall() == [("retained",)]
+    assert service_logs("tracing.unavailable")[0]["error_type"] == "ValueError"
+
+
+async def test_existing_instrumentor_survives_without_receiving_service_data(
+    options, monkeypatch, service_logs
+):
+    host = TracerProvider(shutdown_on_exit=False)
+    exporter = InMemorySpanExporter()
+    host.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = AgnoInstrumentor()
+    instrumentor.instrument(tracer_provider=host)
+    try:
+        async with running(options(), monkeypatch, probe_spec()) as (_, client):
+            assert (await view(client, "/traces")).status_code == 503
+            assert (
+                await client.post("/api/probe", json={"text": "private-body"})
+            ).status_code == 200
+            stream = await client.post("/api/probe/agui", json=agui("private-stream"))
+            assert "RUN_FINISHED" in stream.text
+        assert service_logs("tracing.host_provider")
+        assert not exporter.get_finished_spans()
+        assert instrumentor.is_instrumented_by_opentelemetry
+        await Agent(model=ProbeModel(), telemetry=False).arun("host-after")
+        assert exporter.get_finished_spans()
+    finally:
+        if instrumentor.is_instrumented_by_opentelemetry:
+            instrumentor.uninstrument()
+        host.shutdown()
+
+
+async def test_trace_queries_run_off_event_loop(options, monkeypatch):
+    main_thread = get_ident()
+    reads = []
+    async with running(options(), monkeypatch, probe_spec()) as (app, client):
+
+        def observe_sql(*args):
+            reads.append(get_ident())
+
+        event.listen(app.state.trace_store.db_engine, "before_cursor_execute", observe_sql)
+        for path in (
+            "/traces",
+            "/api/v1/traces/lookup?correlation_id=absent",
+            "/api/v1/traces/usage?trace_id=" + "a" * 32,
+        ):
+            reads.clear()
+            assert (await view(client, path)).status_code in {200, 404}
+            assert reads and main_thread not in reads

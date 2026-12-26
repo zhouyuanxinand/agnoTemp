@@ -1,5 +1,6 @@
 """追踪查询接口。复用 Agno 的查询逻辑，存储故障由平台返回固定提示。"""
 
+import asyncio
 import logging
 import re
 from functools import wraps
@@ -7,7 +8,7 @@ from functools import wraps
 from agno.db.base import BaseDb
 from agno.os.routers.traces import get_traces_router
 from agno.os.settings import AgnoAPISettings
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.observability import CORRELATION_ID, log_event
@@ -24,24 +25,31 @@ def _not_found(detail: str) -> HTTPException:
     return HTTPException(404, detail, headers={"X-Error-Code": "TRACE_NOT_FOUND"})
 
 
-def _guarded(endpoint):
-    # Agno 的查询接口会把存储异常原文放进 500 响应，这里统一改为固定提示。
+def _unavailable(exc: Exception) -> HTTPException:
+    log_event("tracing.query_failed", level=logging.WARNING, error_type=type(exc).__name__)
+    return HTTPException(503, "追踪存储暂时不可用")
+
+
+def _guarded(endpoint, *, flush: bool):
+    # Agno 2.5.5 的异步查询处理器直接调用同步 SQLite/PostgreSQL 接口。
+    # 在工作线程内运行整个查询，避免写出批次或慢查询阻塞业务事件循环。
+    def read(*args, **kwargs):
+        if flush:
+            flush_content()
+        return asyncio.run(endpoint(*args, **kwargs))
+
     @wraps(endpoint)
     async def call(*args, **kwargs):
-        # 追踪按批写入。查询前写出待写入的记录，刚结束的运行才能立即在列表和详情中看到。
-        flush_content()
         try:
-            return await endpoint(*args, **kwargs)
+            return await asyncio.to_thread(read, *args, **kwargs)
         except HTTPException as exc:
             if exc.status_code == 404:
-                # 追踪已启用但记录不存在：附加固定标识，区别于未启用时不带该标识的 404。
                 exc.headers = {**(exc.headers or {}), "X-Error-Code": "TRACE_NOT_FOUND"}
             if exc.status_code < 500:
                 raise
-            raise HTTPException(503, "追踪存储暂时不可用") from None
+            raise _unavailable(exc) from None
         except Exception as exc:
-            log_event("tracing.query_failed", level=logging.WARNING, error_type=type(exc).__name__)
-            raise HTTPException(503, "追踪存储暂时不可用") from None
+            raise _unavailable(exc) from None
 
     return call
 
@@ -49,10 +57,9 @@ def _guarded(endpoint):
 def _find(store, **keys):
     try:
         return find_trace(store, **keys)
-    except SQLAlchemyError as exc:
-        # 存储故障与没有记录不同，这里同样只返回固定提示。
-        log_event("tracing.query_failed", level=logging.WARNING, error_type=type(exc).__name__)
-        raise HTTPException(503, "追踪存储暂时不可用") from None
+    except (SQLAlchemyError, ValueError, TypeError) as exc:
+        # 库可连接时，历史记录的 JSON 或起止时间也可能无法解析。
+        raise _unavailable(exc) from None
 
 
 def traces_router(db: BaseDb | None) -> APIRouter:
@@ -71,7 +78,7 @@ def traces_router(db: BaseDb | None) -> APIRouter:
         for route in agno.routes:
             router.add_api_route(
                 route.path,
-                _guarded(route.endpoint),
+                _guarded(route.endpoint, flush=route.path == "/traces"),
                 methods=list(route.methods),
                 response_model=route.response_model,
                 response_model_exclude_none=True,
@@ -82,9 +89,8 @@ def traces_router(db: BaseDb | None) -> APIRouter:
             )
 
     @router.get("/api/v1/traces/lookup")
-    async def lookup(correlation_id: str, response: Response, request: Request):
+    def lookup(correlation_id: str, request: Request):
         """按请求 ID 找到最近结束的一次公开运行及其用量。批量写入时请稍后重试。"""
-        response.headers["Cache-Control"] = "no-store"
         if not CORRELATION_ID.fullmatch(correlation_id):
             raise HTTPException(422, "请求 ID 格式无效")
         found = _find(request.app.state.trace_store, correlation_id=correlation_id)
@@ -93,9 +99,8 @@ def traces_router(db: BaseDb | None) -> APIRouter:
         return found
 
     @router.get("/api/v1/traces/usage")
-    async def usage(trace_id: str, response: Response, request: Request):
+    def usage(trace_id: str, request: Request):
         """返回一次公开运行并入追踪记录的用量、入口和请求 ID。"""
-        response.headers["Cache-Control"] = "no-store"
         if not re.fullmatch(r"[a-f0-9]{32}", trace_id):
             raise HTTPException(422, "追踪 ID 格式无效")
         found = _find(request.app.state.trace_store, trace_id=trace_id)

@@ -71,7 +71,12 @@ TRACE_PATHS = ("/traces", "/traces/{trace_id}", "/trace_session_stats")
 async def test_local_store_does_not_expose_unconfigured_agentos_routes(
     options, monkeypatch, enabled
 ):
-    async with client_for(options(AGENT_TRACE_ENABLED=enabled), monkeypatch) as client:
+    settings = options(
+        AGENT_TRACE_ENABLED=enabled,
+        AGENT_CONTENT_TRACE_ENABLED="true",
+        AGENT_TRACE_API_KEY="viewer",
+    )
+    async with client_for(settings, monkeypatch) as client:
         paths = (await client.get("/openapi.json")).json()["paths"]
         for path in (
             "/metrics",
@@ -89,7 +94,11 @@ async def test_local_store_does_not_expose_unconfigured_agentos_routes(
         ):
             method = "POST" if path.endswith("refresh") else "GET"
             status = (
-                await client.request(method, path.replace("{trace_id}", "a" * 32))
+                await client.request(
+                    method,
+                    path.replace("{trace_id}", "a" * 32),
+                    headers={"Authorization": "Bearer viewer"} if path in TRACE_PATHS else {},
+                )
             ).status_code
             if enabled == "true" and path in TRACE_PATHS:
                 # 内容级追踪启用后，追踪查询由平台提供，其余存储路由仍然关闭。
@@ -122,7 +131,10 @@ def test_explicit_agentos_database_keeps_native_routes(options, tmp_path, monkey
 
         monkeypatch.setattr(registry, "ENTRIES", (replace(definition, factory=factory),))
         paths = create_app(options()).openapi()["paths"]
-        assert "/traces" in paths and "/metrics" in paths
+        # 原生会话库保留运行历史，不能绕过独立的追踪查询开关。
+        assert "/traces" not in paths and "/metrics" in paths
+        viewing = options(AGENT_CONTENT_TRACE_ENABLED="true", AGENT_TRACE_API_KEY="viewer")
+        assert "/traces" in create_app(viewing).openapi()["paths"]
         assert {"/sessions", "/memories", "/eval-runs", "/memory_topics"} <= paths.keys()
         assert "get" in paths["/agents/{agent_id}/runs"]
         assert "/knowledge/content" not in paths
@@ -371,7 +383,11 @@ async def test_sqlite_trace_matches_run_without_raw_payloads(options, monkeypatc
 async def test_sampling_keeps_whole_runs_and_preserves_upstream_context(
     options, monkeypatch, service_logs, caplog
 ):
-    settings = options(AGENT_TRACE_SAMPLE_RATE="0.5")
+    settings = options(
+        AGENT_TRACE_SAMPLE_RATE="0.5",
+        AGENT_CONTENT_TRACE_ENABLED="true",
+        AGENT_TRACE_API_KEY="viewer",
+    )
     caplog.set_level(logging.DEBUG, logger="agent_service")
     # 按 Trace ID 的低 64 位确定采样结果，不依赖随机试验。
     ids = iter((1, 2**64 - 1))
@@ -384,7 +400,14 @@ async def test_sampling_keeps_whole_runs_and_preserves_upstream_context(
                     "/api/probe", json={"text": "demo"}, headers={"X-Correlation-ID": name}
                 )
                 assert result.status_code == 200
+        headers = {"Authorization": "Bearer viewer"}
+        found = await client.get("/api/v1/traces/lookup?correlation_id=kept", headers=headers)
+        missing = await client.get("/api/v1/traces/lookup?correlation_id=dropped", headers=headers)
+        assert found.status_code == 200 and missing.status_code == 404
+        assert missing.headers["X-Error-Code"] == "TRACE_NOT_FOUND"
+        assert len((await client.get("/traces", headers=headers)).json()["data"]) == 1
     kept, dropped = service_logs("run.finished")
+    assert found.json()["trace_id"] == kept["trace_id"]
     assert kept["trace_id"] == f"{1:032x}"
     assert dropped["trace_id"] == f"{42:032x}"
     assert trace_report.report(settings.trace_file)["runs"] == 1

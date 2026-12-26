@@ -25,16 +25,17 @@ def test_default_config_is_relative_to_code(tmp_path, monkeypatch, config_root):
     assert settings.api_key is None
     assert settings.run_timeout_seconds is None
     assert settings.log_health_checks is False
-    # 追踪默认开启，日志默认 INFO。
+    # 默认仅开启元数据追踪。
     assert settings.log_level == "INFO"
     assert settings.trace_enabled is True
+    assert not settings.content_trace_enabled and settings.trace_api_key is None
     assert settings.trace_sample_rate == 1
     assert settings.trace_file == config_root.parent / "logs/traces/dev.db"
 
 
 def test_observability_defaults_must_come_from_shared_config(app_dir):
     shared = app_dir / "resources/application.yml"
-    keys = {"log_health_checks", "trace_enabled", "trace_sample_rate"}
+    keys = {"log_health_checks", "trace_enabled", "content_trace_enabled", "trace_sample_rate"}
     content = shared.read_text(encoding="utf-8").splitlines()
     shared.write_text(
         "\n".join(line for line in content if line.partition(":")[0] not in keys),
@@ -77,6 +78,10 @@ def test_production_run_timeout_can_be_overridden(config_root):
         "AZURE_OPENAI_API_VERSION": "2024-10-21",
     }
     assert load_settings(config_root, env).run_timeout_seconds == 90
+    assert not load_settings(config_root, env).trace_enabled
+    for value in ("short", env["AGENT_API_KEY"], env["AZURE_OPENAI_API_KEY"]):
+        with pytest.raises(ValidationError, match="AGENT_TRACE_API_KEY"):
+            load_settings(config_root, env | {"AGENT_TRACE_API_KEY": value})
     env["AGENT_RUN_TIMEOUT_SECONDS"] = "off"
     assert load_settings(config_root, env).run_timeout_seconds is None
     env["AGENT_RUN_TIMEOUT_SECONDS"] = "45.5"
@@ -248,11 +253,22 @@ def test_trace_store_and_dashboard_origins_come_from_env(tmp_path, app_dir, conf
     url = "postgresql+psycopg://traces:synthetic-secret@db.example:5432/traces"
     (app_dir / "config/dev.env").write_text(
         f"AGENT_TRACE_DB_URL={url}\n"
+        "AGENT_CONTENT_TRACE_ENABLED=true\nAGENT_TRACE_API_KEY=synthetic-viewer\n"
         "AGENT_TRACE_DASHBOARD_ORIGINS=https://a.example, https://b.example,https://a.example\n",
         encoding="utf-8",
     )
     settings = load_settings(app_dir, {})
     assert settings.trace_db_url.get_secret_value() == url
+    assert (
+        settings.collect_content and settings.trace_api_key.get_secret_value() == "synthetic-viewer"
+    )
+    assert "synthetic-viewer" not in repr(settings) + settings.model_dump_json()
+    assert not load_settings(app_dir, {"AGENT_TRACE_ENABLED": "false"}).collect_content
+    assert not load_settings(app_dir, {"AGENT_CONTENT_TRACE_ENABLED": "false"}).collect_content
+    assert not load_settings(app_dir, {"AGENT_TRACE_SAMPLE_RATE": "0"}).collect_content
+    assert load_settings(app_dir, {"AGENT_TRACE_API_KEY": ""}).trace_api_key is None
+    with pytest.raises(ValidationError):
+        load_settings(app_dir, {"AGENT_CONTENT_TRACE_ENABLED": "unknown"})
     assert "synthetic-secret" not in repr(settings) + settings.model_dump_json()
     assert settings.trace_dashboard_origins == ("https://a.example", "https://b.example")
     # 内容级追踪与平台元数据分库保存，未配置 PostgreSQL 时使用本机文件。
@@ -269,7 +285,14 @@ def test_trace_store_and_dashboard_origins_come_from_env(tmp_path, app_dir, conf
     ):
         with pytest.raises(ValidationError):
             load_settings(app_dir, {"AGENT_TRACE_DB_URL": bad})
-    for bad in ("https://a.example/home", "a.example", "https://a.example?x=1", "ftp://a.example"):
+    for bad in (
+        "https://a.example/home",
+        "a.example",
+        "https://a.example?x=1",
+        "ftp://a.example",
+        "https://u@a.example",
+        "https://*",
+    ):
         with pytest.raises(ValidationError):
             load_settings(app_dir, {"AGENT_TRACE_DASHBOARD_ORIGINS": bad})
     local = load_settings(app_dir, {"AGENT_TRACE_DASHBOARD_ORIGINS": "http://localhost:5173"})

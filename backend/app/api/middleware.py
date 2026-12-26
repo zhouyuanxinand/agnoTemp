@@ -10,6 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
+from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import ClientDisconnect, HTTPConnection, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -49,31 +50,66 @@ async def validate_native_message(request: HTTPConnection) -> None:
             raise HTTPException(400, str(exc)) from None
 
 
+def _trace_path(path: str) -> bool:
+    path = path.rstrip("/")
+    return path in {
+        "/traces",
+        "/trace_session_stats",
+        "/api/v1/traces/lookup",
+        "/api/v1/traces/usage",
+    } or path.startswith("/traces/")
+
+
 class RequestMiddleware:
     """在最外层同时保护 AgentOS、AG-UI 与业务路由，逐条转发 SSE。"""
 
-    def __init__(self, app: ASGIApp, settings: Settings, protocols: dict[str, str], native=None):
+    def __init__(
+        self, app: ASGIApp, settings: Settings, protocols: dict[str, str], native=None, viewer=False
+    ):
         self.app = app
         self.key = settings.api_key
         self.environment = settings.profile
         self.provider = settings.model_provider
         self.log_health_checks = settings.log_health_checks
-        self.dashboard_origins = frozenset(settings.trace_dashboard_origins)
+        # 暂停查看时仍须从关联 ID 中排除已配置的令牌。
+        self.trace_key = settings.trace_api_key
+        self.viewer = viewer and self.trace_key is not None
+        self.dashboard_origins = settings.trace_dashboard_origins if self.viewer else ()
+        self.dashboard = CORSMiddleware(
+            self._dispatch,
+            allow_origins=self.dashboard_origins,
+            allow_methods=["GET"],
+            allow_headers=["Authorization"],
+            expose_headers=["X-Correlation-ID", "X-Error-Code"],
+        )
         self.protocols = protocols
         self.native = native or {}
 
-    def _authorized(self, path: str, headers: Headers) -> bool:
-        if not self.key or path in {"/health", "/api/health", "/home"} or path.startswith("/home/"):
+    def _authorized(self, path: str, headers: Headers, query: bool) -> bool:
+        key = self.trace_key if query else self.key
+        if not key or path in {"/health", "/api/health", "/home"} or path.startswith("/home/"):
             return True
-        expected = f"Bearer {self.key.get_secret_value()}"
+        expected = f"Bearer {key.get_secret_value()}"
         return compare_digest(headers.get("authorization", "").encode(), expected.encode())
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in {"http", "websocket"}:
             await self.app(scope, receive, send)
             return
+        if (
+            self.dashboard_origins
+            and scope.get("method") in {"GET", "OPTIONS"}
+            and _trace_path(scope["path"])
+            and Headers(scope=scope).get("origin") in self.dashboard_origins
+        ):
+            await self.dashboard(scope, receive, send)
+            return
+        await self._dispatch(scope, receive, send)
+
+    async def _dispatch(self, scope: Scope, receive: Receive, send: Send) -> None:
         headers = Headers(scope=scope)
         path = scope["path"]
+        query = scope["type"] == "http" and _trace_path(path)
         # 在鉴权和建立日志、追踪上下文之前替换误用的令牌，拒绝响应也遵循相同规则。
         scheme, _, credential = headers.get("authorization", "").strip().partition(" ")
         bearer = credential.strip() if scheme.lower() == "bearer" else ""
@@ -84,6 +120,7 @@ class RequestMiddleware:
                 not CORRELATION_ID.fullmatch(value)
                 or value in headers.getlist("x-run-key")
                 or (self.key and compare_digest(value, self.key.get_secret_value()))
+                or (self.trace_key and compare_digest(value, self.trace_key.get_secret_value()))
                 or value == bearer
             ):
                 return ""
@@ -91,15 +128,15 @@ class RequestMiddleware:
 
         request_id = public_id("x-correlation-id") or uuid4().hex
         gateway_id = public_id("x-gateway-id")
-        # 只对登记的仪表盘来源放行跨域。预检请求按浏览器约定不携带令牌，交给内层跨域中间件应答。
-        dashboard = headers.get("origin") in self.dashboard_origins
+        state = getattr(scope.get("app"), "state", None)
         context = RequestContext(
             request_id,
             self.environment,
             self.provider,
             self.protocols.get(path, "native"),
-            getattr(scope["app"].state, "run_tracer", None) if "app" in scope else None,
+            getattr(state, "run_tracer", None),
             bearer_digest=sha256(bearer.encode()).digest() if bearer else None,
+            content_tracing=getattr(state, "trace_store", None) is not None,
         )
         token = request_context.set(context)
         started = perf_counter()
@@ -112,10 +149,8 @@ class RequestMiddleware:
                 status = message["status"]
                 outgoing = MutableHeaders(scope=message)
                 outgoing["x-correlation-id"] = request_id
-                if dashboard:
-                    # 本中间件直接应答的拒绝结果同样需要跨域头，浏览器才能读到请求 ID。
-                    outgoing["access-control-allow-origin"] = headers["origin"]
-                    outgoing["vary"] = "Origin"
+                if query:
+                    outgoing["cache-control"] = "no-store"
                 if status in {401, 403}:
                     outgoing["x-error-code"] = "AUTH_FAILED"
                 elif status == 422:
@@ -133,20 +168,18 @@ class RequestMiddleware:
             await send(message)
 
         try:
-            if (
-                scope.get("method") == "OPTIONS"
-                and dashboard
-                and "access-control-request-method" in headers
-            ):
-                await self.app(scope, receive, send_with_id)
+            if query and not self.viewer:
+                await JSONResponse({"detail": "Not Found"}, status_code=404)(
+                    scope, receive, send_with_id
+                )
                 return
-            if not self._authorized(path, headers):
+            if not self._authorized(path, headers, query):
                 if scope["type"] == "websocket":
                     status = 403
                     await send({"type": "websocket.close", "code": 1008})
                 else:
                     error = JSONResponse(
-                        {"detail": "需要有效的服务访问令牌"},
+                        {"detail": "需要有效的追踪查看令牌" if query else "需要有效的服务访问令牌"},
                         status_code=401,
                         headers={"WWW-Authenticate": "Bearer"},
                     )

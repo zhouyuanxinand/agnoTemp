@@ -244,11 +244,11 @@ class DeliveryTest(HandbookFiles):
             self.assertEqual([row["port"] for row in events(log, "service.ready")], [port])
             yield port, log
 
-    def verify(self, root: Path, port: int, *args: str):
+    def verify(self, root: Path, port: int, *args: str, trace_key=""):
         subprocess.run(
             [*PYTHON, "tests", *args, "--port", str(port)],
             cwd=root,
-            env=local_env(),
+            env=local_env(AGENT_TEST_TRACE_KEY=trace_key),
             timeout=300,
             check=True,
         )
@@ -343,7 +343,16 @@ class DeliveryTest(HandbookFiles):
 
     def check_deployment(self, root: Path):
         port = free_port()
+        # 仅本次手册演练使用临时查看令牌，配置通过标准输入传给 Compose。
+        # 不读取开发者的凭据，也不把测试配置写进服务源码或镜像。
+        trace_key = uuid4().hex
         env = local_env(AGENT_HTTP_PORT=str(port))
+        environment = {
+            "AGENT_TRACE_ENABLED": "true",
+            "AGENT_CONTENT_TRACE_ENABLED": "true",
+            "AGENT_TRACE_API_KEY": trace_key,
+        }
+        overlay = json.dumps({"services": {"agent": {"environment": environment}}})
         project = "agno-rehearsal-" + uuid4().hex[:12]
 
         def compose(*args, timeout=120, capture=False):
@@ -351,11 +360,12 @@ class DeliveryTest(HandbookFiles):
             return subprocess.run(
                 [
                     "docker", "compose", "-p", project,
-                    "-f", "compose.yaml", "-f", "deploy/compose.tracing.yaml",
+                    "-f", "compose.yaml", "-f", "deploy/compose.tracing.yaml", "-f", "-",
                     *args,
                 ],
                 cwd=root,
                 env=env,
+                input=overlay,
                 timeout=timeout,
                 check=True,
                 text=True,
@@ -387,7 +397,7 @@ class DeliveryTest(HandbookFiles):
                 self.assertEqual(error.code, 404)
                 self.assertEqual(error.headers["Cache-Control"], "no-cache")
             stage = "接口与部署页面"
-            self.verify(root, port, "platform", "--check-page")
+            self.verify(root, port, "platform", "--check-page", trace_key=trace_key)
             stage = "迁移契约"
             self.verify(root, port, "migration", "--compare", *MIGRATION_BASELINE)
             stage = "停止、日志关联与退出码"

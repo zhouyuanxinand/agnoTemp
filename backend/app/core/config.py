@@ -22,7 +22,9 @@ _OPENAI_FIELDS = {
 _PROTECTED = {
     "profile",
     "trace_file",
+    "content_trace_file",
     "api_key",
+    "trace_api_key",
     "azure_api_key",
     "openai_api_key",
     "openai_model",
@@ -35,6 +37,8 @@ _OVERRIDES = {
     "AGENT_LOG_LEVEL": "log_level",
     "AGENT_LOG_HEALTH_CHECKS": "log_health_checks",
     "AGENT_TRACE_ENABLED": "trace_enabled",
+    "AGENT_CONTENT_TRACE_ENABLED": "content_trace_enabled",
+    "AGENT_TRACE_API_KEY": "trace_api_key",
     "AGENT_TRACE_SAMPLE_RATE": "trace_sample_rate",
     "AGENT_TRACE_DB_URL": "trace_db_url",
     "AGENT_TRACE_DASHBOARD_ORIGINS": "trace_dashboard_origins",
@@ -69,6 +73,8 @@ class Settings(BaseModel):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"]
     log_health_checks: bool
     trace_enabled: bool
+    content_trace_enabled: bool
+    trace_api_key: SecretStr | None = Field(default=None, repr=False)
     trace_sample_rate: float = Field(ge=0, le=1)
     # 保存输入输出原文的追踪库。未提供 PostgreSQL 连接地址时使用本机 SQLite。
     trace_db_url: SecretStr | None = Field(default=None, repr=False)
@@ -91,12 +97,26 @@ class Settings(BaseModel):
     openai_api_key: SecretStr | None = Field(default=None, repr=False)
     api_key: SecretStr | None = Field(default=None, repr=False)
 
+    @property
+    def collect_content(self) -> bool:
+        return self.trace_enabled and self.content_trace_enabled and self.trace_sample_rate > 0
+
     @model_validator(mode="after")
     def check_model(self) -> Self:
-        if self.api_key is not None:
-            token = self.api_key.get_secret_value()
+        for name, key in (
+            ("AGENT_API_KEY", self.api_key),
+            ("AGENT_TRACE_API_KEY", self.trace_api_key),
+        ):
+            if key is None:
+                continue
+            token = key.get_secret_value()
             if not token or not token.isascii() or not token.isprintable() or " " in token:
-                raise ValueError("AGENT_API_KEY 只允许不含空格的可打印 ASCII 字符")
+                raise ValueError(f"{name} 只允许不含空格的可打印 ASCII 字符")
+        if self.trace_api_key is not None:
+            if self.trace_api_key in (self.api_key, self.azure_api_key, self.openai_api_key):
+                raise ValueError("AGENT_TRACE_API_KEY 必须与服务令牌和模型密钥分开设置")
+            if self.profile == "prod" and len(self.trace_api_key.get_secret_value()) < 32:
+                raise ValueError("生产环境的 AGENT_TRACE_API_KEY 至少需要 32 位")
         if self.profile == "prod":
             if self.model_provider == "local":
                 raise ValueError("生产环境必须使用 azure 或 openai 模型")
@@ -141,7 +161,9 @@ class Settings(BaseModel):
             url = urlsplit(origin)
             invalid = (
                 url.scheme not in {"http", "https"}
-                or not url.netloc
+                or not url.hostname
+                or url.username is not None
+                or "*" in url.netloc
                 or url.path
                 or url.query
                 or url.fragment

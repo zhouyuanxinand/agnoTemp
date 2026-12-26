@@ -12,6 +12,7 @@ import {
 } from './previewCases'
 
 const port = process.env.AGENT_TEST_PORT
+const traceKey = process.env.AGENT_TEST_TRACE_KEY?.trim()
 const caseCount = Array.from(previewCases.values()).reduce((total, samples) => total + samples.length, 0)
 
 async function openBrowser() {
@@ -169,7 +170,7 @@ async function runCase(page: Page, base: string, agent: Entry, sample: PreviewCa
   return requestId
 }
 
-// 从运行诊断打开追踪查看页。服务未启用追踪时核对页面说明原因，启用后核对按请求 ID 找到刚才的运行。
+// 从运行诊断打开追踪查看页。服务未开放追踪查看时核对页面说明原因，启用后核对按请求 ID 找到刚才的运行。
 async function checkTraces(page: Page, requestId: string) {
   const output = page.getByRole('region', { name: '运行结果' })
   await output.getByRole('button', { name: '运行诊断' }).click()
@@ -178,14 +179,17 @@ async function checkTraces(page: Page, requestId: string) {
   await view.waitFor()
   const detail = view.getByRole('region', { name: '追踪详情' })
   const head = detail.locator('.trace-head')
-  // 批量写入约需一秒，这里等到调用过程或未启用的说明出现为止。
-  await head.or(view.getByText('服务未启用追踪')).first().waitFor(runWait)
-  if (await head.count()) {
+  if (traceKey) {
+    await view.getByLabel('追踪查看令牌').fill(traceKey)
+    await view.getByRole('button', { name: '打开追踪' }).click()
+    await head.waitFor(runWait)
     expect(await detail.locator('.trace-ids').innerText(), '追踪详情').toContain(requestId)
     expect(await detail.getByText('本次运行的输入与输出').count(), '追踪详情').toBe(1)
     console.info('追踪查看页 · 服务已启用追踪，按请求 ID 打开了刚才的运行')
   } else {
-    console.info('追踪查看页 · 服务未启用追踪，页面已说明原因')
+    await view.getByText('服务未开放追踪查看').waitFor(runWait)
+    expect(await head.count()).toBe(0)
+    console.info('追踪查看页 · 服务未开放追踪查看，页面已说明原因')
   }
   const viewport = page.viewportSize()!
   await page.setViewportSize({ width: 320, height: 844 })
@@ -196,7 +200,8 @@ async function checkTraces(page: Page, requestId: string) {
 }
 
 it.runIf(port)('从部署页面逐个运行入口并核对 HTTP 和流式结果', async () => {
-  const { base, entries: agents } = await localService(port)
+  const { base, entries: agents, traceViewer } = await localService(port)
+  expect(traceViewer, '查看能力须与本次验收的 AGENT_TEST_TRACE_KEY 配置一致').toBe(Boolean(traceKey))
   const browser = await openBrowser()
   try {
     const screenshots = process.env.AGENT_TEST_SCREENSHOTS === '1'
@@ -257,4 +262,4 @@ it.runIf(port)('从部署页面逐个运行入口并核对 HTTP 和流式结果'
   } finally {
     await browser.close()
   }
-}, 45000 + 2 * caseCount * (runWait?.timeout ?? 0))
+}, (traceKey ? 45000 : 30000) + 2 * caseCount * (runWait?.timeout ?? 0))

@@ -127,7 +127,7 @@ async function request<T>(path: string, token: string, signal: AbortSignal, sche
   })
   const id = response.headers.get('X-Correlation-ID')
   if (response.status === 401) {
-    throw new Unauthorized(id && /^[a-zA-Z0-9._-]{1,64}$/.test(id) ? id : undefined)
+    throw new Unauthorized(id && id !== token && /^[a-zA-Z0-9._-]{1,64}$/.test(id) ? id : undefined)
   }
   if (!response.ok) throw failure(response)
   return schema.parse(await response.json())
@@ -139,7 +139,7 @@ function failure(response: Response) {
   if (code === 404) {
     return response.headers.get('X-Error-Code') === 'TRACE_NOT_FOUND'
       ? new TraceError('没有找到该请求的追踪', 'missing')
-      : new TraceError('服务未启用追踪', 'disabled')
+      : new TraceError('服务未开放追踪查看', 'disabled')
   }
   if (code === 503) return new TraceError('追踪存储未启用或暂时不可用', 'unavailable')
   if (code === 422) return new TraceError('标识格式无效', 'invalid')
@@ -166,7 +166,7 @@ export async function listTraces(query: TraceQuery, token: string, signal: Abort
 
 export function getTrace(id: string, token: string, signal: AbortSignal) {
   return request('/traces/' + id, token, signal, traceDetailSchema).catch((error: unknown) => {
-    // 列表刷新后记录可能已被清理，按「记录不存在」说明，不提示服务未启用追踪。
+    // 列表刷新后记录可能已被清理，按「记录不存在」说明，不提示服务未开放追踪查看。
     if (error instanceof TraceError && error.kind === 'missing') {
       throw new TraceError('这条追踪记录已不存在，请刷新追踪列表', 'missing')
     }
@@ -177,10 +177,14 @@ export function getTrace(id: string, token: string, signal: AbortSignal) {
 export function getTraceUsage(id: string, token: string, signal: AbortSignal) {
   const params = new URLSearchParams({ trace_id: id })
   return request('/api/v1/traces/usage?' + params, token, signal, traceUsageSchema)
+    .catch((error: unknown) => {
+      if (error instanceof TraceError && error.kind === 'missing') return undefined
+      throw error
+    })
 }
 
 // 追踪已启用但没有这条记录时返回空值，写入有延迟时可稍后重试。
-// 服务未启用追踪或存储不可用时抛出对应错误，由页面说明原因。
+// 服务未开放追踪查看或存储不可用时抛出对应错误，由页面说明原因。
 export function lookupTrace(correlationId: string, token: string, signal: AbortSignal) {
   const params = new URLSearchParams({ correlation_id: correlationId })
   return request('/api/v1/traces/lookup?' + params, token, signal, traceUsageSchema)

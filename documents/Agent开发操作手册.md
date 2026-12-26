@@ -851,7 +851,7 @@ docker compose -p agent-cloud-check -f compose.yaml -f deploy/compose.openai.yam
 | 本机启动报 `INITIALIZATION_FAILED` | 按 `SPRING_PROFILES_ACTIVE` 找到 `backend/app/config/<环境>.env`。检查裸键、未闭合的引号和必填项。进程变量不能跳过文件语法检查。修复后重启，无需贴出文件内容 |
 | 页面显示未接入 | 查看 `GET /api/v1/catalog` 和 `backend/app/registry.py` 中的 `ENTRIES`，确认端口。注册后重启后端并刷新入口。只有自定义展示组件变化才需要更新前端 |
 | 启动时出现 `PORT_IN_USE` 或 `LISTEN_FAILED` | 检查本机端口和监听地址，换端口后同步 `API_PROXY_TARGET`。容器只需调整 `AGENT_HTTP_PORT`。启动后再用 `/api/health` 确认 |
-| 运行表单可用，会话、追踪或知识接口返回 404 | 默认未配置 AgentOS 数据库和知识内容存储，会话和知识接口因此返回 404。追踪接口返回 404 表示服务关闭了追踪：在 `backend/app/config/<环境>.env` 设置 `AGENT_TRACE_ENABLED=true` 并重启，没有该文件时从同目录的 `<环境>.env.example` 复制一份。开启后可用[追踪接口](日志与可观测性规范.md#内容级追踪)和调试台的「追踪查看」，元数据追踪使用[只读命令](#跟踪一次调用)查询 |
+| 运行表单可用，会话、追踪或知识接口返回 404 | 会话与知识接口依赖业务绑定的存储。追踪接口需单独[开启采集和查看](#跟踪一次调用)。带 `X-Error-Code: TRACE_NOT_FOUND` 的 404 表示当前没有匹配记录 |
 | 无法连接或 404 | 先请求后端 `/api/health`，再请求 Vite 同路径。检查代理目标和自定义前缀。静态页面部署在 `/home/` |
 | 健康正常，点击运行却没有 POST | 先检查页面提示。普通 HTTP 内网可用 `crypto.getRandomValues` 生成请求 ID。若浏览器缺少可用的随机数接口，请改用 HTTPS 或更换浏览器 |
 | 本机生效，容器中的模型或鉴权状态不变 | 确认 `SPRING_PROFILES_ACTIVE`、目标环境的 `.env` 和附加挂载。按[配置对照表](../README.md#启动方式与配置来源)重新创建容器，检查 `/api/health`，避免打印完整的容器配置 |
@@ -863,7 +863,7 @@ docker compose -p agent-cloud-check -f compose.yaml -f deploy/compose.openai.yam
 | 切换协议后参数未发送 | Agent 和 Team 的 AG-UI 只发送正文。切回 HTTP JSON 可看到保留的草稿。Workflow 的两种调用都发送附加参数 |
 | 取消请求返回 404 | 检查原运行是否已结束、入口与凭证是否匹配、两次请求是否到达同一进程。不要自动重发原任务 |
 | 返回 504 或流中途超时 | 原请求的 `X-Error-Code: RUN_TIMEOUT` 或流内 `RUN_ERROR` 的 `code=RUN_TIMEOUT` 表示服务端执行超时，核对 `budget_ms`。普通 504 只表明结果未确认，先查网关和 `run.finished`。内部 `MODEL_TIMEOUT` 需检查模型服务和单次请求时限 |
-| 请求慢或工具失败 | 先查 `run.finished` 的 `duration_ms`、`ttft_ms`、`model_calls`、`tool_errors` 和 `step_errors`。需要定位具体调用时，在调试台「追踪查看」中按请求 ID 打开这次运行，查看出错环节的输入和输出；或按[跟踪一次调用](#跟踪一次调用)用命令汇总 |
+| 请求慢或工具失败 | 先查 `run.finished` 的 `duration_ms`、`ttft_ms`、`model_calls`、`tool_errors` 和 `step_errors`。已启用内容级追踪时，在调试台「追踪查看」中按请求 ID 打开这次运行，查看出错环节的输入和输出。也可按[跟踪一次调用](#跟踪一次调用)用命令汇总 |
 | 调试台打不开，Vite 报 `EACCES` | 端口可能被 Windows 系统保留。按[端口排查](../frontend/README.md#windows-端口被系统保留)查看保留范围，在 `frontend/.env` 换用范围之外的 `AGENT_DEV_PORT` |
 | 页面报告响应字段错误 | 对比后端 Pydantic 和前端 Zod，检查空白、未知字段与类型。用接口用例复现，再验证受影响文件 |
 | 本地测试通过，镜像缺少文件 | 检查 Git、`.dockerignore` 和 `scripts/new_service.py`。提示词路径应为 `backend/app/agents/<id>/prompt.md` |
@@ -886,7 +886,7 @@ docker compose -p agent-cloud-check -f compose.yaml -f deploy/compose.openai.yam
 
 本机慢任务可在仓库根执行 `uv run python -m tests platform --port 5173 --run-timeout 45`。只验接口时将 `platform` 换为 `smoke`。等待值按秒设置，需覆盖预期耗时和心跳间隔。该参数只影响[验收等待](../tests/README.md#本机平台验收)，不修改服务端时限、代理或调试台配置。
 
-追踪默认开启。需要定位慢请求时，用合成输入重新运行，在[运行诊断](日志与可观测性规范.md#调试台运行诊断)中复制查询命令，进入对应服务的 `backend/` 执行。手动查询时把 `check-01` 替换为本次关联 ID。
+开发和测试环境默认开启元数据追踪。生产环境按需在 `backend/app/config/prod.env` 设置 `AGENT_TRACE_ENABLED=true` 并重启。定位慢请求时先用合成输入运行，在[运行诊断](日志与可观测性规范.md#调试台运行诊断)复制查询命令，进入对应服务的 `backend/` 执行。手动查询时把 `check-01` 替换为本次关联 ID。
 
 ```sh
 uv run --locked python -m app.core.trace_report --profile dev --correlation-id=check-01
@@ -899,7 +899,12 @@ uv run --locked python -m app.core.trace_report --profile dev --limit 20 --by-pr
 
 要比较同一时段的请求，按[查询说明](日志与可观测性规范.md#本机追踪与查询)添加 `--since` 和 `--until`。空列表时检查 `service.ready` 的追踪开关、环境和采样率，等待批量写入后再查。容器中保留数据库时，按[容器与存储](日志与可观测性规范.md#容器与存储)追加挂载。
 
-需要查看提示词、模型输出或工具入参时，打开调试台顶栏的「追踪查看」，按时间范围、状态或请求 ID 找到这次运行，在「调用树」中选择模型、工具环节，查看它的输入、输出和错误。记录保存在 `backend/logs/traces/dev-content.db`。两个追踪库的分工见[日志规范](日志与可观测性规范.md#本机追踪与查询)。内容级追踪会保存输入输出：处理敏感数据的机器或共享环境，应在环境文件中设置 `AGENT_TRACE_ENABLED=false` 并重启；本地联调产生的数据库文件在 `backend/logs/traces/` 下，可按需清理。
+需要检查提示词、模型输出或工具入参时，再启用[内容级追踪](日志与可观测性规范.md#内容级追踪)。以下步骤只使用合成输入。
+
+1. 确认当前项目已注册入口。打开 `backend/app/config/dev.env`，文件不存在时从同目录的 `dev.env.example` 复制。只编辑本机文件。
+2. 设置 `AGENT_TRACE_ENABLED=true`、`AGENT_CONTENT_TRACE_ENABLED=true` 和 `AGENT_TRACE_SAMPLE_RATE=1`。为 `AGENT_TRACE_API_KEY` 单独生成一个随机令牌，至少使用 32 位可打印 ASCII 字符，避开空格。不要复用服务令牌或模型密钥。留空时只允许落库，不开放查询。
+3. 重启后端或重建容器并刷新调试台。提交一次新请求，展开「运行诊断」并选择「查看追踪」，输入查看令牌。核对详情中的请求 ID、调用树和用量。旧的元数据不会补生成正文。也可在「追踪查看」按请求 ID 搜索。
+4. 查看完毕后点击「锁定追踪」。将 `AGENT_CONTENT_TRACE_ENABLED` 改回 `false` 并重启，即可停止保存新的正文，元数据仍可查询。已保存的 `backend/logs/traces/dev-content.db` 需按[保留期](日志与可观测性规范.md#容器与存储)另行管理。
 
 启动失败时查看 `service.start_failed` 的[错误码与排查方向](日志与可观测性规范.md#结果与错误)。收到 HTTP 500 时先用请求 ID 找 `http.request.failed`。如果输入映射在运行前失败，检查 `to_agent_input()`，此时没有 `run.finished` 或运行追踪。
 

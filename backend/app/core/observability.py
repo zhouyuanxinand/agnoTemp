@@ -13,7 +13,6 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, TextIO
 
 from agno.utils.log import agent_logger, team_logger, workflow_logger
-from openinference.instrumentation.agno import AgnoInstrumentor
 from opentelemetry.trace import Span, Tracer, get_current_span
 
 from .config import APP_DIR
@@ -45,6 +44,8 @@ class RequestContext:
     run_span: Span | None = None
     bearer_digest: bytes | None = None
     run: "ActiveRun | None" = None
+    run_trace_id: int | None = None
+    content_tracing: bool = False
 
 
 request_context = ContextVar[RequestContext | None]("request_context", default=None)
@@ -116,21 +117,6 @@ def configure_agno_logging(*, stream: TextIO | None = None, level: str = "INFO")
     # OpenAI SDK 的 DEBUG 日志包含完整 messages 和供应商错误详情。
     sdk_logger = logging.getLogger("openai")
     sdk_logger.setLevel(max(logging.INFO, sdk_logger.getEffectiveLevel()))
-
-
-# 内容级追踪启用时保留 Agno 自动插桩，由追踪模块在服务启停时切换。
-content_tracing_enabled = False
-
-
-def guard_stream_tracing() -> None:
-    # 1.2.9 在抑制追踪时错误 await Agno 异步生成器。内容级追踪关闭时，
-    # 停用宿主或上次运行留下的进程级 Agno 自动插桩，避免内容被另外导出。
-    if content_tracing_enabled:
-        return
-    instrumentor = AgnoInstrumentor()
-    if instrumentor.is_instrumented_by_opentelemetry:
-        instrumentor.uninstrument()
-        log_event("tracing.agno_disabled", level=logging.WARNING)
 
 
 def public_fields(fields: dict) -> dict:
