@@ -251,30 +251,31 @@ def assess(e):
     return PASS, "confirmed"
 
 
+def _receipt_facts(record):
+    """缺失或错型的字段没有证明力，也不能抹去同号其他记录的有效字段。"""
+    if type(record.success) is bool:
+        yield "success", record.success
+    if not isinstance(record.attempt, Attempt):
+        return
+    for field, value in vars(record.attempt).items():
+        if field == "page":
+            if type(value) is int:
+                yield field, value
+        elif present(value):
+            yield field, value
+
+
 def attributed(e, receipts):
-    """池必须独立提供同次证据。先保留内嵌冲突，不能用成功池覆盖。"""
+    """先检查整组同号证据，再按尝试筛选。缺证或未签发不能掩盖冲突。"""
     pool = tuple(r for r in receipts or () if isinstance(r, Receipt))
-    # 同号是跨来源的关联证据。先比对已有字段，再按尝试筛选，避免把冲突当成缺证。
-    seen = {}
+    known = {}
     for record in (e.receipt, *pool):
         if not isinstance(record, Receipt) or not present(record.receipt_id):
             continue
-        facts = seen.setdefault(record.receipt_id, {})
-        fields = {"success": record.success}
-        if isinstance(record.attempt, Attempt):
-            fields.update(vars(record.attempt))
-        for field, value in fields.items():
-            if field == "success":
-                if type(value) is not bool:
-                    continue
-            elif field == "page":
-                if value is None:
-                    continue
-            elif not present(value):
-                continue
-            if field in facts and conflict(facts[field], value):
+        for field, value in _receipt_facts(record):
+            # 每个编号的每个字段只保留首个规范值，后续断言均与它比较。
+            if known.setdefault((record.receipt_id, field), value) != value:
                 return FAIL
-            facts[field] = value
     embedded = assess(e)[0]
     if embedded == FAIL or not identified(e.action):
         return embedded

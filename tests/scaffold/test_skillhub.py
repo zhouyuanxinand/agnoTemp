@@ -570,3 +570,45 @@ class IntentScopeTest(unittest.TestCase):
         for text, expected in cases:
             with self.subTest(text=text):
                 self.assertEqual(tags(text), expected)
+
+    def test_non_requests_and_local_negation(self):
+        from tests.scaffold.skillhub_intent import AUDIT, CONTEXT, DEV, RELEASE, REPLAY, tags
+
+        cases = [
+            ("不要执行自检并回放失败样本，今天全部暂停", set()),
+            ("请勿回放失败案例并核实技能调用", set()),
+            ("暂时不回放失败案例", set()),
+            ("这次不重现失败用例", set()),
+            ("先不核实技能调用，只做离线自检", {DEV}),
+            ("不要执行自检，但请回放失败样本", {REPLAY}),
+            ("不要回放失败样本，并请读取末页明细", {CONTEXT}),
+            ("别执行自检并回放失败样本；请核对分页结果", {CONTEXT}),
+            ("请运行自检并回放失败案例", {DEV, REPLAY}),
+            ("先核实技能调用，并且回放失败样本", {AUDIT, REPLAY}),
+            ("把回放失败样本这几个字加粗", set()),
+            ("把核实技能调用这行文字改成斜体", set()),
+            ("回放失败样本是昨天执行过的操作", set()),
+            ("核实技能调用是上次做过的步骤", set()),
+            ("请回放昨天的失败样本", {REPLAY}),
+            ("请核实这次工具是否执行过", {AUDIT}),
+            ("只讨论读取末页明细的方案", set()),
+            ("仅探讨回放失败样本的思路", set()),
+            ("先讨论升级回退方案，再读取末页明细", {CONTEXT}),
+            ("只讨论读取末页明细的方案，另请核验升级后的会话版本", {RELEASE}),
+            ("打印机需要自检", set()),
+            ("传感器需要自查", set()),
+            ("路由器需要离线自检", set()),
+            ("项目需要自检", {DEV}),
+            ("这次代码变更需要离线自检", {DEV}),
+            ("要自检一下", {DEV}),
+            ("需要自检一下", {DEV}),
+            ("我们现在需要自检", {DEV}),
+            ("检查工具绑定里的这个字段", {DEV}),
+            ("仅讨论如何读取末页明细", set()),
+            ("只讨论回放失败样本", set()),
+            ("请帮我跑一次离线自检", {DEV}),
+            ("设备需要自检，请核实技能调用", {AUDIT}),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(tags(text), expected)

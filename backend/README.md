@@ -116,6 +116,10 @@ AG-UI 请求的 `runId`、`threadId` 均须包含非空白字符，缺失或空�
 
 超时、取消或失败时，执行器取消本次运行中尚未结束的异步任务，等它们清理后再汇总。工具应在 `finally` 释放资源，并继续传递 `CancelledError`。阻塞调用和收尾可能增加实际耗时。外部 I/O 和跨进程任务仍要单独设置超时，已完成的写入需由业务处理幂等与补偿。
 
+异步生成器工具请保留宿主的 `observe_run` 收尾路径。Agno 2.5.5 下，如果只用 `RunStats.capture()` 直调 `arun_function_calls`，取消外层任务后，底层生成器仍可能继续运行并迟写。日志中的 `cancelled` 和缺少完成回执都不能证明写入已停止。
+
+本机双生成器测试中，使用 `observe_run` 或通过单 Agent、Team 的 JSON 和 AG-UI 接口取消时，未观察到取消返回后的模拟写入。该验证仅覆盖进程内任务和合成内存写入，实际断网及外部系统的写入结果仍需独立核查。
+
 每个 Agent 或 Team 分别使用 `tool_call_limit`，默认 8。一次广播委派计入协调器，成员执行的工具分别计入成员。按[手册](../documents/Agent开发操作手册.md#按需接入工具与技能)声明参数约束和授权条件，按[运行指标](../documents/日志与可观测性规范.md#如何读运行指标)核对整次调用。
 
 Azure 适配器保留严格对象结构，将长度、数值范围、正则等约束留给本地 Pydantic 校验。字段名、嵌套对象和引用保持不变。选择支持[结构化输出](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs#unsupported-type-specific-keywords)的部署，按[生产验收步骤](../documents/Agent开发操作手册.md#生产配置与离线交付)实测模型。

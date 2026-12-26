@@ -365,3 +365,69 @@ class EvidenceTest(unittest.TestCase):
                 self.assertEqual(rel.judge(expected, actual, True, "receipt-x", "x"), UNKNOWN)
                 for available, record in ((False, None), (True, FAIL), (None, "wrong")):
                     self.assertEqual(rel.judge(expected, actual, available, record, "x"), FAIL)
+
+    def test_receipt_conflicts_are_independent_of_pool_order(self):
+        from itertools import permutations
+
+        fx = self.effect
+        sample = asyncio.run(fx.collect())
+        original = sample.receipt
+        incomplete = replace(sample, action=None, receipt=None)
+
+        def partial(field, value, missing):
+            attempt = replace(original.attempt, **{missing: None})
+            if field == "success":
+                return replace(original, attempt=attempt, success=value)
+            return replace(original, attempt=replace(attempt, **{field: value}))
+
+        keys = ("run", "invocation", "call", "attempt_id")
+        for field in (*keys, "tool", "target", "page", "success"):
+            different = {"page": 1, "success": False}.get(field, "other")
+            gaps = {
+                "page": (None, " ", "2", True, 1.0, [], {}),
+                "success": (None, " ", "true", 1, [], {}),
+            }.get(field, (None, " ", False, 1, [], {}))
+            # Neither partial record can match the current attempt; do not remove
+            # the field under comparison when dropping a different identity key.
+            drop = [key for key in keys if key != field]
+            for left, right in product(drop, repeat=2):
+                for gap in gaps:
+                    bridge = partial(field, gap, left)
+                    wrong = partial(field, different, right)
+                    with self.subTest(field=field, left=left, right=right, gap=gap):
+                        for pool in permutations((original, bridge, wrong)):
+                            self.assertEqual(fx.attributed(sample, pool), FAIL)
+                            self.assertEqual(fx.attributed(incomplete, pool), FAIL)
+                            embedded = replace(incomplete, receipt=pool[0])
+                            self.assertEqual(fx.attributed(embedded, pool[1:]), FAIL)
+        self.assertEqual(fx.assess(sample)[0], PASS)
+
+    def test_partial_and_independent_receipts_do_not_invent_a_conflict(self):
+        from itertools import permutations
+
+        fx = self.effect
+        sample = asyncio.run(fx.collect())
+        original = sample.receipt
+        others = [asyncio.run(fx.collect()).receipt for _ in range(2)]
+        for pool in permutations((original, *others)):
+            self.assertEqual(fx.attributed(sample, pool), PASS)
+        self.assertEqual(fx.attributed(sample, others), UNKNOWN)
+        self.assertEqual(fx.attributed(sample, [original, original]), FAIL)
+
+        partial = replace(original, attempt=replace(original.attempt, attempt_id=None))
+        missing = replace(sample, receipt=None, action=None)
+        for gap in (None, " ", "2", True, 1.0, [], {}):
+            unknown = replace(partial, attempt=replace(partial.attempt, page=gap))
+            self.assertEqual(fx.attributed(missing, [unknown, partial]), UNKNOWN)
+            self.assertEqual(fx.attributed(sample, [unknown]), UNKNOWN)
+            for pool in permutations([original, unknown, partial]):
+                self.assertEqual(fx.attributed(sample, pool), PASS)
+
+        # The contradiction is on a different number. It still has to be
+        # reported if submitted, but a single unrelated record is not a denial.
+        other = others[0]
+        changed = replace(other, attempt=replace(other.attempt, page=1))
+        malformed = replace(other, attempt=replace(other.attempt, page="2"))
+        for pool in permutations((other, changed, malformed)):
+            self.assertEqual(fx.attributed(sample, [original, *pool]), FAIL)
+        self.assertEqual(fx.attributed(sample, [original, other]), PASS)
