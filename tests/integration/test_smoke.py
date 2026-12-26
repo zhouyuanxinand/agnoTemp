@@ -84,6 +84,56 @@ def stream_response(events):
 
 
 class SmokeTest(unittest.TestCase):
+    def test_confirmed_entries_are_independent_of_samples_and_catalog(self):
+        for mode, ids in (("smoke", []), ("platform", ["first"])):
+            args = ["tests", mode, "--expect-entry", "first", "--expect-entry", "second"]
+            samples = {key: Sample("输入", {"ok": True}) for key in ids}
+            with (
+                self.subTest(mode=mode),
+                patch("sys.argv", args),
+                patch("tests.integration.smoke.SAMPLES", samples),
+                patch("tests.integration.smoke.build_opener") as client,
+                patch("tests.__main__.pnpm_test") as browser,
+                self.assertRaisesRegex(SystemExit, "缺少预期入口.*second"),
+            ):
+                send = client.return_value.open
+                send.side_effect = [
+                    response({"status": "ok", "provider": "local", "auth_required": False}),
+                    response([entry(key) for key in ids]),
+                ]
+                main()
+            self.assertEqual(send.call_count, 2)
+            browser.assert_not_called()
+
+    def test_all_targets_must_be_safe_before_first_post(self):
+        def uncertain(get):
+            raise RuntimeError("private-address")
+
+        for safety in (None, lambda get: False, lambda get: None, uncertain):
+            with (
+                self.subTest(safety=safety),
+                patch("tests.integration.smoke.build_opener") as client,
+                patch(
+                    "tests.integration.smoke.SAMPLES",
+                    {
+                        "read": Sample("查", {}, safety="read-only"),
+                        "write": Sample("写", {}, safety=safety),
+                    },
+                ),
+                self.assertRaisesRegex(RuntimeError, "write.*隔离") as failure,
+            ):
+                send = client.return_value.open
+                send.side_effect = [
+                    response({"status": "ok", "provider": "local", "auth_required": False}),
+                    response([entry("read"), entry("write")]),
+                    response([{"id": "read"}, {"id": "write"}]),
+                    response([]),
+                    response([]),
+                ]
+                check(7777)
+            self.assertNotIn("private-address", str(failure.exception))
+            self.assertTrue(all(call.args[0].data is None for call in send.call_args_list))
+
     def test_slow_run_budget_applies_to_posts_only(self):
         for explicit, expected in ((None, 10), (45, 45)):
             with (
@@ -160,10 +210,16 @@ class SmokeTest(unittest.TestCase):
                         send.call_args.args[0].selector, "/api/%E6%91%98%E8%A6%81" + suffix
                     )
 
-    def run_probe(self, *, extra_event=None, ids=("probe", "custom")):
+    def run_probe(self, *, extra_event=None, ids=("probe", "custom"), preflight=False):
+        def isolated(get):
+            with get("/target") as status:
+                return json.load(status) == {"isolated": True}
+
         samples = {
-            "probe": Sample("首个输入", {"value": "首个输入"}),
-            "custom": Sample("额外输入", {"value": "额外输入"}, "/custom", "/custom/agui"),
+            "probe": Sample("首个输入", {"value": "首个输入"}, safety="read-only"),
+            "custom": Sample(
+                "额外输入", {"value": "额外输入"}, "/custom", "/custom/agui", safety=isolated
+            ),
         }
 
         def request(req, timeout):
@@ -179,6 +235,10 @@ class SmokeTest(unittest.TestCase):
                 return response([])
             if req.selector == "/agents":
                 return response([{"id": agent_id} for agent_id in ids] if ids is not None else {})
+            if req.selector == "/target":
+                self.assertIsNone(req.data)
+                return response({"isolated": True})
+            self.assertFalse(preflight)
             self.assertIn(
                 req.selector,
                 ("/api/probe", "/api/probe/agui", "/custom", "/custom/agui"),
@@ -202,11 +262,24 @@ class SmokeTest(unittest.TestCase):
             patch("tests.integration.smoke.build_opener") as client,
             redirect_stdout(io.StringIO()),
         ):
-            client.return_value.open.side_effect = request
-            check(7777)
+            send = client.return_value.open
+            send.side_effect = request
+            if preflight:
+                with patch(
+                    "sys.argv", ["tests", "smoke", "--expect-entry", "custom", "--preflight"]
+                ):
+                    self.assertEqual(main(), 0)
+            else:
+                check(7777)
+            self.assertIn("/target", [call.args[0].selector for call in send.call_args_list])
+            self.assertEqual(
+                sum(call.args[0].data is not None for call in send.call_args_list),
+                0 if preflight else 4,
+            )
 
     def test_complete_streams_pass(self):
         self.run_probe()
+        self.run_probe(preflight=True)
 
     def test_registered_agents_must_match_acceptance_cases(self):
         for ids, reason in (
@@ -303,7 +376,9 @@ class WorkflowSmokeTest(unittest.TestCase):
                 events[1], events[2] = events[2], events[1]
             return stream_response(events)
 
-        sample = Sample("处理", {"ok": True}, fields={"mode": "first"}, steps=("prepare",))
+        sample = Sample(
+            "处理", {"ok": True}, fields={"mode": "first"}, steps=("prepare",), safety="read-only"
+        )
         with (
             patch("tests.integration.smoke.SAMPLES", {"pipe": sample}),
             patch("tests.integration.smoke.build_opener") as client,
@@ -378,7 +453,10 @@ class ShortOutputTest(unittest.TestCase):
             return stream_response(agui_frames(json.loads(req.data), chunks))
 
         with (
-            patch("tests.integration.smoke.SAMPLES", {"flag": Sample("检查", result)}),
+            patch(
+                "tests.integration.smoke.SAMPLES",
+                {"flag": Sample("检查", result, safety="read-only")},
+            ),
             patch("tests.integration.smoke.build_opener") as client,
             redirect_stdout(io.StringIO()),
         ):

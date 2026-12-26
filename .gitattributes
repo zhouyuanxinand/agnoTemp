@@ -38,7 +38,36 @@ frontend/.env.example -local-only -export-ignore
 *.local.* local-only export-ignore
 *.key local-only export-ignore
 *.pem local-only export-ignore
-frontend/**/secrets/** export-ignore
+# Unlike .gitignore, a directory pattern here does not cover its descendants.
+# Scope reserved resource names so ordinary Python modules remain available.
+.agents/skills/**/credentials.* local-only export-ignore
+.agents/skills/**/credentials.*/** local-only export-ignore
+.agents/skills/**/secret.* local-only export-ignore
+.agents/skills/**/secret.*/** local-only export-ignore
+.agents/skills/**/secrets.* local-only export-ignore
+.agents/skills/**/secrets.*/** local-only export-ignore
+.agents/skills/**/secrets/** local-only export-ignore
+backend/app/resources/**/credentials.* local-only export-ignore
+backend/app/resources/**/credentials.*/** local-only export-ignore
+backend/app/resources/**/secret.* local-only export-ignore
+backend/app/resources/**/secret.*/** local-only export-ignore
+backend/app/resources/**/secrets.* local-only export-ignore
+backend/app/resources/**/secrets.*/** local-only export-ignore
+backend/app/resources/**/secrets/** local-only export-ignore
+frontend/**/credentials.* local-only export-ignore
+frontend/**/credentials.*/** local-only export-ignore
+frontend/**/secret.* local-only export-ignore
+frontend/**/secret.*/** local-only export-ignore
+frontend/**/secrets.* local-only export-ignore
+frontend/**/secrets.*/** local-only export-ignore
+frontend/**/secrets/** local-only export-ignore
+**/tests/**/credentials.* local-only export-ignore
+**/tests/**/credentials.*/** local-only export-ignore
+**/tests/**/secret.* local-only export-ignore
+**/tests/**/secret.*/** local-only export-ignore
+**/tests/**/secrets.* local-only export-ignore
+**/tests/**/secrets.*/** local-only export-ignore
+**/tests/**/secrets/** local-only export-ignore
 *.md text eol=lf
 backend/app/skills/*/** export-ignore
 backend/app/skills/*/SKILL.md -export-ignore

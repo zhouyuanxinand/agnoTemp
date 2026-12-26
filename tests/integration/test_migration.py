@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from tests.__main__ import main
 from tests.evals.evaluation import evaluate
+from tests.integration.smoke import Sample
 
 
 def contract(file_type):
@@ -105,6 +106,8 @@ class MigrationTest(unittest.TestCase):
         self.assertFalse((self.root / "dist").exists())
 
     def test_identical_downloads_can_still_fail_at_the_consumer(self):
+        samples = {"probe": Sample("读取", {"ready": True}, safety="read-only")}
+        self.enterContext(patch("tests.integration.smoke.SAMPLES", samples))
         path = "/jobs/private/file"
         self.data["/api/v1/catalog"] = [
             {"id": "probe", "kind": "agent", "json_path": "/api/probe", "protocol": "agui"}

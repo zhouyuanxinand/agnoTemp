@@ -67,6 +67,19 @@ def main() -> int:
             )
             continue
         command.add_argument(
+            "--expect-entry",
+            action="append",
+            metavar="ID",
+            help="按已确认需求指定必需的公开入口，可重复，仍校验其他已注册入口",
+        )
+        scope = command.add_mutually_exclusive_group() if mode == "smoke" else command
+        if mode == "smoke":
+            scope.add_argument(
+                "--preflight",
+                action="store_true",
+                help="只核对清单、路径与写入隔离，不发业务请求",
+            )
+        scope.add_argument(
             "--check-page",
             action="store_true",
             help="校验构建资源，platform 另用浏览器操作部署页面",
@@ -122,6 +135,10 @@ def main() -> int:
             return 0
         if args.action == "platform" and args.screenshots:
             args.check_page = True
+        if args.expect_entry:
+            options["expected_entries"] = tuple(args.expect_entry)
+        if args.action == "smoke" and args.preflight:
+            options["preflight"] = True
         check(args.port, check_page=args.check_page, **options)
     except HTTPError as exc:
         if exc.code == 504:

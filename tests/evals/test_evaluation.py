@@ -10,11 +10,14 @@ from urllib.error import HTTPError
 
 from tests.__main__ import main
 from tests.evals.evaluation import evaluate
+from tests.integration.smoke import Sample
 from tests.integration.test_smoke import entry, response
 
 
 class EvaluationTest(unittest.TestCase):
     def setUp(self):
+        self.samples = {"probe": Sample("合成", {"ok": True}, safety="read-only")}
+        self.enterContext(patch("tests.integration.smoke.SAMPLES", self.samples))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.file = self.root / "probe.jsonl"
         self.row = {
@@ -178,23 +181,40 @@ class EvaluationTest(unittest.TestCase):
                 raise TimeoutError("never-log")
             if key == "bad":
                 raise HTTPError("", 502, "never-log", {}, None)
-            return response({"ok": True})
+            reply = response({"ok": True})
+            reply.headers.replace_header("X-Correlation-ID", ids[key])
+            return reply
 
-        with (
-            patch("tests.integration.smoke.build_opener") as client,
-            redirect_stdout(io.StringIO()) as output,
-            self.assertRaises((TimeoutError, HTTPError)),
-        ):
-            client.return_value.open.side_effect = request
-            evaluate(7777, "probe", self.root, concurrency=3)
-        report = output.getvalue()
-        self.assertIn("ok · JSON通过", report)
-        self.assertNotIn("never-log", report)
-        self.assertNotIn("有效吞吐量", report)
-        self.assertEqual(len(set(ids.values())), 3)
-        for key, reason in (("slow", "TimeoutError"), ("bad", "HTTP 502")):
-            self.assertRegex(ids[key], "^[a-f0-9]{32}$")
-            self.assertRegex(report, f"{key} · .*未确认.*{reason}.*correlation_id={ids[key]}")
+        for report_json in (False, True):
+            ids.clear()
+            with (
+                self.subTest(report_json=report_json),
+                patch("tests.integration.smoke.build_opener") as client,
+                redirect_stdout(io.StringIO()) as output,
+                redirect_stderr(io.StringIO()) as errors,
+                self.assertRaises((TimeoutError, HTTPError)),
+            ):
+                client.return_value.open.side_effect = request
+                evaluate(7777, "probe", self.root, concurrency=3, report_json=report_json)
+            report = errors.getvalue() if report_json else output.getvalue()
+            if report_json:
+                self.assertEqual(output.getvalue(), "")
+                partial = json.loads(report.splitlines()[-1])
+                self.assertFalse(partial["complete"])
+                self.assertNotIn("batch_ms", partial)
+                self.assertNotIn("passed_per_second", partial)
+                [completed] = partial["cases"]
+                self.assertEqual(completed["id"], "ok")
+                self.assertIs(completed["passed"], True)
+                self.assertEqual(completed["correlation_id"], ids["ok"])
+            else:
+                self.assertIn("ok · JSON通过", report)
+            self.assertNotIn("never-log", report)
+            self.assertNotIn("有效吞吐量", report)
+            self.assertEqual(len(set(ids.values())), 3)
+            for key, reason in (("slow", "TimeoutError"), ("bad", "HTTP 502")):
+                self.assertRegex(ids[key], "^[a-f0-9]{32}$")
+                self.assertRegex(report, f"{key} · .*未确认.*{reason}.*correlation_id={ids[key]}")
 
     def test_invalid_load_or_timeout_never_contacts_service(self):
         for flag, value in (
@@ -255,3 +275,19 @@ class EvaluationTest(unittest.TestCase):
                 )
                 evaluate(7777, "probe", self.root)
             client.return_value.open.assert_called_once()
+
+    def test_isolation_checked_before_dispatching_evaluation(self):
+        self.file.write_text(json.dumps(self.row), encoding="utf-8")
+        for sample in (None, Sample("写", {}, safety=lambda get: False)):
+            self.samples.clear()
+            if sample:
+                self.samples["probe"] = sample
+            with (
+                self.subTest(sample=sample),
+                patch("tests.evals.evaluation.local_service") as service,
+                self.assertRaisesRegex(RuntimeError, "probe.*隔离"),
+            ):
+                send = Mock()
+                service.return_value = (send, {"probe": entry("probe")}, set())
+                evaluate(7777, "probe", self.root, concurrency=2)
+            send.assert_not_called()

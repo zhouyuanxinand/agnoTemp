@@ -51,7 +51,7 @@ git diff --cached --stat
 
 每次新克隆或初始化后，先[审阅并启用 Git 钩子](tests/README.md#新克隆启用保护)。未配置其他钩子时执行 `git config --local core.hooksPath .githooks`，再运行 `uv run python scripts/check_artifacts.py`。本机日志、追踪数据库、私有配置与密钥不上传 GitHub。推送前的钩子会检查待推送历史，最新提交已删除的文件也可能还在前面的提交里。
 
-使用 Codex 开发时，打开 `git rev-parse --show-toplevel` 输出的项目根目录，新建会话并[核对三个开发技能](#开发助手技能)。
+使用 Codex、DeepSeek Harness 或 ZCode 时，打开 `git rev-parse --show-toplevel` 输出的项目根目录，新建会话并[核对三个开发技能](#开发助手技能)。
 
 ### Docker 快速启动
 
@@ -174,6 +174,8 @@ agnoTemp/
 | [agno-frontend-design](.agents/skills/agno-frontend-design/SKILL.md) | 确认后设计 React 与 Ant Design 6 页面，按契约展示运行与交付状态 |
 
 首次练习在临时副本中核对[技能识别](documents/Agent开发操作手册.md#验证-codex-项目技能)，再直接提交 PRD，省略技能名。按[选型确认](documents/Agent开发操作手册.md#先确认架构)检查实际读取记录。只补充需求时继续分析，用户明确确认后再按范围开发。
+
+DeepSeek Harness 和 ZCode 复用同一份项目规范和三个技能。按[客户端核对步骤](documents/Agent开发操作手册.md#其他开发助手)检查指令来源、技能发现与实际调用，在临时副本做[生成质量对照](tests/README.md#开发助手生成质量对照)。
 
 只读阶段无需安装依赖。已备好工具时可用 Python 3.13 执行 `python -B scripts/check_env.py`。确认后完成[环境准备](documents/Agent开发操作手册.md#准备开发环境)和[空项目验证](documents/Agent开发操作手册.md#验证空项目)，再接入首个入口。
 
@@ -313,6 +315,8 @@ ID 以小写字母开头，单词由小写字母或数字组成，用单个下�
 生成的 `services/agent-<短名>-service/` 继承当前源码、配置样例、测试和文档，重名会中止。脚本同步设置项目名、AgentOS ID、前端包名、镜像标签与归档名。正式开发先按[独立服务初始化](documents/Agent开发操作手册.md#独立服务初始化)迁出，再建库。
 
 ### 定向验收
+
+按用户确认的交付范围选择检查。对必交入口重复传入 `--expect-entry <ID>`，例如 `uv run python -m tests smoke --preflight --expect-entry <ID>`。预检只核对清单、路径与[写入隔离](tests/README.md#写入隔离)。执行真实样例前，在 `Sample` 声明只读或提供隔离检查。空项目无需填写 ID 或样例。
 
 | 任务 | 目录 | 定向命令 |
 | --- | --- | --- |

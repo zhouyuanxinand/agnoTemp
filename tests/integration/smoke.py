@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from io import TextIOWrapper
+from typing import Literal
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
@@ -22,6 +23,8 @@ class Sample:
     fields: dict | None = None
     steps: tuple[str, ...] = ()
     stream_expected: dict | None = None
+    # 只读入口显式声明。可能写入时，由项目用只读查询核对本次服务的真实目标。
+    safety: Literal["read-only"] | Callable[[Callable], bool] | None = None
 
     def __post_init__(self):
         if not isinstance(self.expected, dict):
@@ -254,9 +257,40 @@ def compare_stream(
     return len(deltas)
 
 
-def check(port: int, *, check_page: bool = False, run_timeout: int = 10) -> None:
+def check_target(agent_id: str, entry: dict, request: Callable, *, stream: bool = False) -> None:
+    sample = SAMPLES.get(agent_id)
+    if sample is None:
+        raise RuntimeError(f"{agent_id} 没有验收样例，无法确认写入隔离")
+    default = f"/api/{agent_id}"
+    json_path = sample.json_path or default
+    stream_path = sample.stream_path or (
+        json_path + "/events" if entry["kind"] == "workflow" else default + "/agui"
+    )
+    if entry.get("json_path") != json_path or (stream and entry.get("stream_path") != stream_path):
+        raise RuntimeError(f"{agent_id} 注册路径与验收样例不一致")
+    if sample.safety == "read-only":
+        return
+    if callable(sample.safety):
+        try:
+            if sample.safety(lambda path: request(path)) is True:
+                return
+        except Exception as exc:
+            raise RuntimeError(f"{agent_id} 写入隔离检查异常 · {type(exc).__name__}") from None
+    raise RuntimeError(f"{agent_id} 未确认写入隔离，请核对 Sample.safety，未发起业务调用")
+
+
+def check(
+    port: int,
+    *,
+    check_page: bool = False,
+    run_timeout: int = 10,
+    expected_entries: tuple[str, ...] = (),
+    preflight: bool = False,
+) -> None:
     base = f"http://127.0.0.1:{port}"
     request, agents, features = local_service(port, run_timeout=run_timeout)
+    if absent := set(expected_entries) - agents.keys():
+        raise RuntimeError("缺少预期入口 · " + ", ".join(sorted(absent)))
     if uncovered := agents.keys() - SAMPLES.keys():
         raise RuntimeError("未配置验收样例的 Agent · " + ", ".join(sorted(uncovered)))
     if missing := SAMPLES.keys() - agents.keys():
@@ -273,19 +307,20 @@ def check(port: int, *, check_page: bool = False, run_timeout: int = 10) -> None
         ):
             raise RuntimeError(f"{kind} 原生清单与公开入口不一致")
 
+    # 先核对整份清单，避免排在前面的入口已经写入才发现后续入口不安全。
+    for agent_id, entry in agents.items():
+        check_target(agent_id, entry, request, stream=True)
+    if preflight:
+        print(f"预检通过 · {len(agents)} 个入口 · 未调用业务，尚未验证输出")
+        return
     if not agents:
         print(f"通过 · {base} · 服务健康，0 个 Agent，未发起模型调用")
     for agent_id, sample in SAMPLES.items():
-        default = f"/api/{agent_id}"
         entry = agents[agent_id]
         workflow = entry["kind"] == "workflow"
-        json_path = sample.json_path or default
-        stream_path = sample.stream_path or (
-            json_path + "/events" if workflow else default + "/agui"
-        )
-        if entry.get("json_path") != json_path or entry.get("stream_path") != stream_path:
-            raise RuntimeError(f"{agent_id} 注册路径与验收样例不一致")
-        with request(json_path, {**(sample.fields or {}), "text": sample.text}) as response:
+        with request(
+            entry["json_path"], {**(sample.fields or {}), "text": sample.text}
+        ) as response:
             if not response.headers.get("X-Correlation-ID"):
                 raise RuntimeError("缺少 X-Correlation-ID")
             result = json.load(response)
@@ -294,7 +329,12 @@ def check(port: int, *, check_page: bool = False, run_timeout: int = 10) -> None
         if not same_json(result, sample.expected):
             raise RuntimeError(f"{agent_id} 内容与验收样例不符")
         count = compare_stream(
-            request, stream_path, sample, result, workflow, require_step_ids="step-id" in features
+            request,
+            entry["stream_path"],
+            sample,
+            result,
+            workflow,
+            require_step_ids="step-id" in features,
         )
         detail = f" · {sample.label}" if sample.label else ""
         print(

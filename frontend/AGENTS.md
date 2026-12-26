@@ -1,6 +1,6 @@
 # 前端协作规范 · Ant Design 6
 
-继承[根规范](../AGENTS.md)。从 `frontend/` 执行命令，分包示例见 [README](README.md)。
+先读取[根规范](../AGENTS.md)，再按本文件执行。若客户端只加载了当前目录，先从仓库根目录打开项目。从 `frontend/` 执行命令，分包示例见 [README](README.md)。
 
 ## 技术边界
 
@@ -39,7 +39,7 @@
 
 | 修改 | 命令 |
 | --- | --- |
-| 用例与测试配置 | `pnpm run typecheck:tests`，再选对应 Vitest 文件 |
+| 用例与测试配置 | `pnpm run typecheck:tests`，再选对应 Vitest 文件。测试同样启用 `noUncheckedIndexedAccess`，访问查找结果或解构出的数组项前先确认存在 |
 | SSE、分片和错误事件 | `pnpm test tests/stream.test.ts` |
 | 新增字段、枚举、请求形状 | `pnpm test tests/contracts.test.ts` |
 | 开发端口、预览与代理分流 | `pnpm test tests/proxy.test.ts tests/agents.test.ts` |
@@ -51,4 +51,4 @@
 
 pnpm 与 npm 传参不同：`--` 及其后的内容会被拼接到脚本字符串末尾，使过滤失效。指定测试文件时直接写文件名（如上表），不加 `--`。
 
-没有设置 `AGENT_TEST_PORT` 时联调用例会跳过。组件测试使用 jsdom，交付时说明是否另做了真实浏览器和移动端视觉验收。
+[Vitest 默认在 Node 中运行](tests/vitest.config.ts)。用 Testing Library 渲染组件或访问 DOM 时，文件首行写 `// @vitest-environment jsdom`，可参考[调试台用例](tests/Workbench.test.tsx)。纯契约测试沿用 Node。没有设置 `AGENT_TEST_PORT` 时联调用例会跳过。交付时说明是否另做了真实浏览器和移动端视觉验收。

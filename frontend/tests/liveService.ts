@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process'
+import { resolve } from 'node:path'
 import { expect } from 'vitest'
 import { z } from 'zod'
 import { healthSchema, readCapabilities } from '../src/api/protocol'
@@ -37,6 +39,9 @@ export function checkEntryProxies(entries: AgentFeature[]) {
   }
 }
 
+// 直接运行 Vitest 时也复用同一份隔离判断。每个联调文件只做一次只读预检。
+let checkedPort: string | undefined
+
 // 两种联调都先确认本机端口、免令牌 local 服务、注册表和路由，再发送示例。
 export async function localService(port: string | undefined) {
   if (!port || !/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
@@ -60,6 +65,13 @@ export async function localService(port: string | undefined) {
   checkEntryProxies(entries)
   const ids = entries.map(({ id }) => id).sort()
   expect([...previewCases.keys()].sort()).toEqual(ids)
+  if (ids.length && checkedPort !== port) {
+    execFileSync('uv', [
+      'run', 'python', '-X', 'utf8', '-m', 'tests', 'smoke', '--preflight', '--port', port,
+      ...ids.flatMap((id) => ['--expect-entry', id]),
+    ], { cwd: resolve('..'), stdio: ['ignore', 'ignore', 'inherit'] })
+    checkedPort = port
+  }
   for (const { id } of agents) expect(ids).toContain(id)
   const schema = await fetch(base + '/openapi.json', { redirect: 'error' })
   expect(schema.ok).toBe(true)

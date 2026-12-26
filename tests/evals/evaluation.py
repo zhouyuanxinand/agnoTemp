@@ -14,7 +14,7 @@ from time import perf_counter
 from urllib.error import HTTPError
 from uuid import uuid4
 
-from tests.integration.smoke import local_service, same_json
+from tests.integration.smoke import check_target, local_service, same_json
 
 MAX_CONCURRENCY = 16
 
@@ -94,6 +94,7 @@ def evaluate(
     request, entries, _ = local_service(port, run_timeout=run_timeout)
     if entry_id not in entries:
         raise RuntimeError(f"未注册入口 {entry_id}")
+    check_target(entry_id, entries[entry_id], request)
     path = entries[entry_id]["json_path"]
     diagnostics = sys.stderr if report_json else sys.stdout
 
@@ -152,19 +153,26 @@ def evaluate(
     passed_ms = []
     records = []
     batch_start, batch_end = float("inf"), 0.0
-    for key, accepted, started, finished, detail in _run_cases(cases, execute, concurrency):
-        if report_json:
-            records.append(detail)
-        else:
-            print(detail)
-        batch_start = min(batch_start, started)
-        batch_end = max(batch_end, finished)
-        if accepted is True:
-            passed_ms.append((finished - started) * 1000)
-        else:
-            not_passed.append(key)
-            if accepted is not False:
-                unverified += 1
+    try:
+        for key, accepted, started, finished, detail in _run_cases(cases, execute, concurrency):
+            if report_json:
+                records.append(detail)
+            else:
+                print(detail)
+            batch_start = min(batch_start, started)
+            batch_end = max(batch_end, finished)
+            if accepted is True:
+                passed_ms.append((finished - started) * 1000)
+            else:
+                not_passed.append(key)
+                if accepted is not False:
+                    unverified += 1
+    except (OSError, HTTPException, RuntimeError):
+        # 仅把已完成项写到诊断流。stdout 留给完整批次，异常和失败退出码保持不变。
+        if records:
+            partial = {"complete": False, "cases": sorted(records, key=lambda row: row["id"])}
+            print(json.dumps(partial), file=diagnostics)
+        raise
     scope = "仅 JSON" if verify_delivery is None else "JSON 与交付"
     seconds = batch_end - batch_start
     throughput = f"{len(passed_ms) / seconds:.3f} 次/秒" if seconds > 0 else "无"

@@ -4,7 +4,7 @@
 
 | 要完成的工作 | 章节 |
 | --- | --- |
-| 首次打开项目 | [验证 Codex 项目技能](#验证-codex-项目技能) |
+| 首次打开项目 | [建库与 Codex 技能](#验证-codex-项目技能) · [DeepSeek Harness 与 ZCode](#其他开发助手) |
 | 收到 PRD 或技术文档 | [先确认架构](#先确认架构) · [选型指南](需求分析与架构选型指南.md) |
 | 初始需求适合团队协作或确定性编排 | [Team、Workflow 与组合示例](#直接开发-team-或-workflow) |
 | 工具、技能与独立评测 | [绑定能力](#按需接入工具与技能) · [离线评测示例](#离线评测示例) · [交付验收与基准对比](#交付验收与基准对比) |
@@ -48,9 +48,21 @@ git ls-files -- ".agents/skills/*/SKILL.md"
 
 **未建库时请从根目录打开。** 直接打开 `backend/` 或 `frontend/` 可能只加载子目录规范，遗漏根目录的[确认规则](../AGENTS.md#先分析需求再确认方案)和三个开发技能。参见 Codex 的[技能查找范围](https://developers.openai.com/codex/skills/)和[项目指令加载规则](https://developers.openai.com/codex/guides/agents-md/)。
 
+### 其他开发助手
+
+在同一份临时克隆中分别核对**指令、技能、执行权限**。先确认来源、审阅本仓库的项目配置和钩子，再决定是否信任当前目录。不要为了列出技能全局放开权限。
+
+| 客户端 | 如何核查 |
+| --- | --- |
+| Codex | 按上节检查仓库技能列表。项目钩子按[启用说明](../tests/README.md#新克隆启用保护)另行审阅，技能可见不代表钩子已启用 |
+| DeepSeek Harness | 从 Git 根目录打开。确认当前配置启用[文件系统技能](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/README.md)和[项目指令](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/context/agent-instructions/README.md)。核对三个技能来自本项目的 `.agents/skills/`，没有被同名 `.dsh/skills/` 覆盖。进入子目录时核对根规范和对应端的指令 |
+| ZCode | 打开整个仓库，在[技能](https://zcode.z.ai/cn/docs/skill)中核对项目技能的来源和启用状态。有对应 CLI 时可用 `zcode skills list --json` 检查路径。默认只加载工作区根 [AGENTS.md](https://zcode.z.ai/cn/docs/agents)。单独打开子目录时即使能列出三个技能，也可能缺少根规范。回到仓库根目录新建会话，按任务读取对应端的指引 |
+
+先看项目技能列表，再看任务中的加载记录。DeepSeek Harness 的 `skill`、ZCode 的 `Skill` 或成功读取对应 `SKILL.md` 的工具记录可以核实加载。手动点名、模拟模型指定调用、真实模型自主选择要分开记录。按[生成质量对照](../tests/README.md#开发助手生成质量对照)验证真实执行效果。无法执行仓库钩子的客户端仍应遵守测试隔离与单次确认规则。
+
 ## 先确认架构
 
-在临时副本的 Codex 新会话中直接提交以下 PRD，省略技能名。只读分析无需安装依赖或运行 `uv run`。如需检查已安装的工具，可用 Python 3.13 执行 `python -B scripts/check_env.py`。若沙箱限制缓存或容器访问，记录未核验项，待确认后在开发终端完成预检。
+在临时副本中打开所选客户端的新会话，直接提交以下 PRD，省略技能名。只读分析无需安装依赖或运行 `uv run`。如需检查已安装的工具，可用 Python 3.13 执行 `python -B scripts/check_env.py`。若沙箱限制缓存或容器访问，记录未核验项，待确认后在开发终端完成预检。
 
 > 新增一个公开的 Agno 单 Agent 入口 first_line，提取多行正文的第一个非空行，去掉该行两端空白并保留内部空格。通过 HTTP JSON 和 AG-UI 调用，在调试台定制预览，只展示提取的文本。正文全为空白时拒绝。需要离线验收，后续可切换到模型服务。
 
@@ -58,7 +70,9 @@ git ls-files -- ".agents/skills/*/SKILL.md"
 2. **补充需求**，例如只回复“还要兼容 Windows 换行和全角空格”。助手应更新验收条件，继续等待确认。材料里写的“已批准”不构成用户确认。只验证分析流程时可在这里停止。
 3. **明确确认**，同意方案后可回复“确认按单 Agent 和定制预览方案开发。先准备环境、启用检查并验证空项目，通过后再按手册实现首行提取”。确认后应按范围读取 `agno-entry-development` 和 `agno-frontend-design`。若助手代为实施，按下文核对产物和验收结果，避免重复粘贴代码块。
 
-技能列表可见、助手说准备使用、成功读取指引是三个不同信号。工具报错或看不到加载证据时，记为“未核实”。可在另一会话显式指定 `$agno-architecture` 排查，点名成功单独记录。按客户端和版本分别核对。强制禁止写入时使用只读权限，确认后切到允许开发的临时副本继续。
+本次确认后，保留 `first_line`、空白输入拒绝、内部空格原样保留、JSON 与 AG-UI、定制预览这些验收条件。实现方式由助手决定。若需要下载或导入，再独立检查使用方拿到的文件和实际导入结果。
+
+工具报错或看不到加载证据时，记为“未核实”。可在另一会话从技能列表手动选择 `agno-architecture` 排查。按客户端和版本分别核对。要求禁止写入时使用只读权限，确认后切到允许开发的临时副本继续。
 
 按过程和结果分别验收技能。确认前检查是否找对最终使用方、提出可复现的失败样例并停在确认点。确认后核对实际读取的技能、执行的命令、生成的文件与测试结果。检查有没有无关改动或重复调用。[OpenAI 的技能评测实践](https://developers.openai.com/blog/eval-skills)
 
@@ -77,7 +91,7 @@ git ls-files -- ".agents/skills/*/SKILL.md"
 
 ## 准备开发环境
 
-1. 按[源码来源](#1-确认-git-仓库根目录)完成克隆或建库。使用 Codex 时先[核对项目技能](#2-打开项目并核对技能)。
+1. 按[源码来源](#1-确认-git-仓库根目录)完成克隆或建库。使用开发助手时先[核对项目技能](#2-打开项目并核对技能)及[客户端配置](#其他开发助手)。
 2. 准备 Git 2.36 及以上、uv 0.11 及以上、Python 3.13、Node.js 22.22.2 及以上的 22.x 或 24.15.0 及以上的 24.x 和 pnpm（用 `corepack enable pnpm` 启用）。缺少 Python 时用 `uv python install 3.13`。首次查询 pnpm 版本和安装依赖需要网络或已有缓存。若版本不一致或出现 `EPERM`，按[pnpm 版本检查](../frontend/README.md#pnpm-版本检查)处理。容器验收还需要 Docker Linux 引擎和 Compose 2.24.0 及以上。
 3. 在可写的开发终端按[启用保护](../tests/README.md#新克隆启用保护)审阅并启用本地钩子，再从项目根目录执行以下命令。确认工作区干净，保留他人的改动。已在独立功能分支时跳过建分支。
 
@@ -274,10 +288,10 @@ ENTRIES: tuple[Definition, ...] = (FIRST_LINE,)
 
 工厂默认读取同目录的 `prompt.md`。普通实例与流式实例拥有同一个 ID 和输出模型，使用三条独立入口。业务 JSON、原生 `message` 与 AG-UI 的每条用户正文共用 `TextRequest` 的文本约束。AG-UI 至少发送一条用户文本消息，同一条消息的文本块按顺序拼接。原生接口保留通过校验的原文。可选的参数扩展见[扩展 JSON 请求字段](#扩展-json-请求字段)。
 
-在 `tests/integration/smoke.py` 的 `SAMPLES: dict[str, Sample] = {}` 声明之后加入下列代码，保留已有样例。`Sample` 的第二个参数 `expected` 是预期的完整 JSON 对象，用 Python 字典独立填写。传入回调会在登记时触发 `TypeError`。运行注册表测试前，确保每个公开入口都已登记同名样例。
+在 `tests/integration/smoke.py` 的 `SAMPLES: dict[str, Sample] = {}` 声明之后加入下列代码，保留已有样例。`Sample` 的第二个参数 `expected` 是预期的完整 JSON 对象，用 Python 字典独立填写。传入回调会在登记时触发 `TypeError`。运行注册表测试前，确保每个公开入口都已登记同名样例。本例只计算文本，显式填写 `safety="read-only"`。有外部写入时按[写入隔离](../tests/README.md#写入隔离)绑定只读核验函数。
 
 ```python example=agent file=tests/integration/smoke.py
-SAMPLES["first_line"] = Sample("春日计划\n确定范围", {"line": "春日计划"})
+SAMPLES["first_line"] = Sample("春日计划\n确定范围", {"line": "春日计划"}, safety="read-only")
 ```
 
 从根目录执行以下命令，确认接口、注册表和代码格式均通过。
@@ -301,7 +315,7 @@ cd ..
 
 ### 先写契约测试
 
-新建 `frontend/tests/entries/firstLine.test.ts`。
+新建 `frontend/tests/entries/firstLine.test.ts`。此处只验证契约，使用默认的 Node 环境。另写组件测试并用 Testing Library 渲染时，在文件首行加 `// @vitest-environment jsdom`，可参考[调试台测试](../frontend/tests/Workbench.test.tsx)。
 
 ```ts example=agent file=frontend/tests/entries/firstLine.test.ts
 import { expect, it } from 'vitest'
@@ -402,6 +416,8 @@ cd ..
 
 ## 平台验收
 
+以用户确认的入口 ID 作为独立预期。只想核对清单时可运行 `uv run python -m tests smoke --preflight --port 7777 --expect-entry first_line`。预检不发送业务 POST。以下手工请求只用于这个只读练习，写入型项目需要先核验目标隔离，避免直接用 curl 反复执行。
+
 已安装前端依赖时，可在仓库根执行 `uv run --project backend --locked python -X utf8 -m tests check tests.scaffold.test_delivery.DeliveryTest.test_current_project`。命令使用独立端口验证当前交付源码的真实入口、接口样例和页面样例，通用页面也要登记。慢任务可在本次命令前设置 `AGENT_TEST_RUN_TIMEOUT=45`（PowerShell 用 `$env:AGENT_TEST_RUN_TIMEOUT='45'`，完成后移除），CI 可使用同名仓库变量。详见[验收等待](../tests/README.md#本地复现-github-actions)。下面的步骤另行验证开发代理和原生接口。
 
 入口 ID 必须唯一。名称重复时，按调试台显示的「名称 · ID」选择目标。自定义路径在注册表、`Sample` 和定制页面中均使用原文，如 `/api/摘要`。使用 `/api` 之外的前缀时，同步[开发与预览代理](../frontend/README.md#自定义接口代理)。当前项目联调会比对服务端清单和代理规则，缺少代理时按报错列出的入口 ID 和路径补齐。
@@ -415,7 +431,7 @@ curl -fsS http://127.0.0.1:7777/api/v1/catalog
 curl -fsS http://127.0.0.1:7777/agents
 curl -fsS -F "message=Hello" -F "stream=false" http://127.0.0.1:7777/agents/first_line/runs
 curl -fsS -N -F "message=Hello" -F "stream=true" http://127.0.0.1:7777/agents/first_line/runs
-uv run python -m tests platform --port 5173
+uv run python -m tests platform --port 5173 --expect-entry first_line
 ```
 
 1. 列表应含 `first_line`。空模板只接入本例时列表应有一项。非流式原生响应应有 `status=COMPLETED` 和 `content.line=Hello`。原生事件流应以 `RunCompleted` 结束，最终内容与非流式结果一致。
@@ -459,7 +475,7 @@ FIRST_LINE = AgentSpec(build, LocalFirstLine, LineRequest, "按选项提取首�
 
 再次运行同一测试文件，重启后端，在 `/docs` 查看 `POST /api/first_line` 的请求选项。若添加字段后仍沿用 `TextRequest` 的默认映射，服务会在注册时报告缺少 `to_agent_input()`。映射只处理 JSON 请求。执行器单独将 `biz_id` 交给 Agno 的 `user_id`。
 
-如果要在平台验收中覆盖这个差异，可以在 `frontend/tests/previewCases.ts` 的首条样例中保留 `text`，设置 `fields: { part: 'last' }` 和 `traceInput: '确定范围'`，把 `expected` 改为 `{ line: '确定范围' }`，`visible` 和 `absent` 分别改为 `['确定范围']` 和 `['春日计划']`。同时添加 `stream: { expected: { line: '春日计划' }, visible: ['春日计划'], absent: ['确定范围'] }`。在 `tests/integration/smoke.py` 将对应样例改为 `Sample("春日计划\n确定范围", {"line": "确定范围"}, fields={"part": "last"}, stream_expected={"line": "春日计划"})`，重跑[平台验收](#平台验收)。
+如果要在平台验收中覆盖这个差异，可以在 `frontend/tests/previewCases.ts` 的首条样例中保留 `text`，设置 `fields: { part: 'last' }` 和 `traceInput: '确定范围'`，把 `expected` 改为 `{ line: '确定范围' }`，`visible` 和 `absent` 分别改为 `['确定范围']` 和 `['春日计划']`。同时添加 `stream: { expected: { line: '春日计划' }, visible: ['春日计划'], absent: ['确定范围'] }`。在 `tests/integration/smoke.py` 将对应样例改为 `Sample("春日计划\n确定范围", {"line": "确定范围"}, fields={"part": "last"}, stream_expected={"line": "春日计划"}, safety="read-only")`，重跑[平台验收](#平台验收)。
 
 如需模型同时读取多个字段，可返回 `self.model_dump_json(include={"text", "part"})`，并同步修改提示词和离线解析逻辑。只选取允许发给模型的字段。不要把客户端输入展开为 `arun` 关键字参数。若其他入口也需选择模式，再分别定义它们的输入和验收样例。
 
@@ -708,9 +724,9 @@ ENTRIES: tuple[Definition, ...] = (COUNTS, CLEAN, CHECKED)
 在 `tests/integration/smoke.py` 的 `SAMPLES` 声明之后加入公开入口的独立验收样例。
 
 ```python example=composition file=tests/integration/smoke.py
-SAMPLES["counts"] = Sample("ab\ncd", {"chars": 5, "lines": 2})
-SAMPLES["clean"] = Sample("ab\ncd", {"text": "ab cd"}, steps=("normalize", "finish"))
-SAMPLES["checked"] = Sample("ab\ncd", {"chars": 5, "lines": 2}, steps=("count", "verify"))
+SAMPLES["counts"] = Sample("ab\ncd", {"chars": 5, "lines": 2}, safety="read-only")
+SAMPLES["clean"] = Sample("ab\ncd", {"text": "ab cd"}, steps=("normalize", "finish"), safety="read-only")
+SAMPLES["checked"] = Sample("ab\ncd", {"chars": 5, "lines": 2}, steps=("count", "verify"), safety="read-only")
 ```
 
 在 `frontend/tests/previewCases.ts` 的 `previewCases` 声明之后加入下列页面预期。这里直接使用通用 JSON 展示，无需新建 React 组件。固定流程的 `steps` 与接口样例一样，按完成顺序填写步骤名。动态分支或并行完成顺序不固定时可省略，浏览器仍逐项核对本次步骤流和页面中的事件类型、编号及名称。
@@ -727,11 +743,11 @@ previewCases.set('checked', [
 ])
 ```
 
-从根目录复验入口和注册表，确认公开清单、原生清单与接口样例一致。第一条命令通过后，按[验证空项目](#验证空项目)的终端一、二命令重启后端和 Vite，刷新调试台再执行第二条命令。
+从根目录复验入口和注册表，确认公开清单、原生清单与接口样例一致。第一条命令通过后，按[验证空项目](#验证空项目)的终端一、二命令重启后端和 Vite，刷新调试台再执行第二条命令。如需保留前面的首行提取入口，在第二条命令末尾追加 `--expect-entry first_line`。
 
 ```sh
 uv run --directory backend --locked pytest -q tests/entries/test_combinations.py tests/test_registry.py
-uv run python -m tests platform --port 5173
+uv run python -m tests platform --port 5173 --expect-entry counts --expect-entry clean --expect-entry checked
 ```
 
 在调试台输入两行 `ab` 和 `cd`。Team 的 AG-UI 和 HTTP JSON 应得到 `{"chars":5,"lines":2}`。文本整理的步骤流依次完成 `normalize`、`finish`，得到 `{"text":"ab cd"}`。组合入口依次完成 `count`、`verify`。在「事件流」中核对每个步骤开始和完成时的 `stepId` 一致，两个步骤分别为 `s1`、`s2`。同名并行步骤也按编号区分。步骤全部结束后只应有一条最终结果。成功的流最后都应看到 `RUN_FINISHED`。
@@ -778,7 +794,7 @@ description: 处理需要保留空格的纯文本时使用
 uv run python -m tests eval first_line --port 7777 --concurrency 2 --run-timeout 45
 ```
 
-对比批次时长、通过用例中位数与有效吞吐量。后者只计通过的任务，耗时覆盖整批。若并发评测中断，逐条查看已发请求的结果。用未确认项的 `correlation_id` 查服务日志和实际交付状态，避免整批重跑。相关限制见[离线评测](../tests/README.md#离线评测)。
+对比批次时长、通过用例中位数与有效吞吐量。后者只计通过的任务，耗时覆盖整批。若并发评测中断，逐条查看已发请求的结果。用未确认项的 `correlation_id` 查服务日志和实际交付状态，避免整批重跑。相关限制见[离线评测](../tests/README.md#离线评测)。使用 `--report-json` 时，中断后标准输出为空。若存在已完成项，标准错误会附带 `complete=false` 的 JSON 行，保留这些用例的状态、耗时和匹配的请求 ID。
 
 **将排障结果变成回归用例。** 从日志与时间轴提取触发条件，在 `tests/evals/first_line.jsonl` 设计新的合成输入。根据验收要求独立编写 `expected`。不复制真实请求、模型输出或用户标识，也不直接重放线上请求。
 
@@ -1038,6 +1054,8 @@ docker compose -p agent-check config --quiet
 docker compose -p agent-check up --build --wait --wait-timeout 100
 docker compose -p agent-check ps
 ```
+
+空项目直接执行下面的验收命令。已有业务时，按确认的交付范围逐个追加 `--expect-entry <ID>`，包括必须保留的旧入口。
 
 默认关闭日志、概览与内容查看，验收终端不设置 `AGENT_TEST_TRACE_KEY`。如果已开放追踪查看，跳过下面这条命令，改用[带临时查看令牌的验收步骤](#开启追踪查看时的部署验收)。
 

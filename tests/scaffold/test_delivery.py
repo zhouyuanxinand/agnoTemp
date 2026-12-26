@@ -23,6 +23,10 @@ from tests.scaffold.test_template import copy_template
 
 PYTHON = [sys.executable, "-X", "utf8", "-m"]
 MIGRATION_BASELINE = ["handbook", "--get", "/api/v1/catalog", "--uploads"]
+# 来自手册约定的交付范围，不能从演练副本的注册表或样例推导。
+HANDBOOK_ENTRIES = [
+    arg for key in ("first_line", "counts", "clean", "checked") for arg in ("--expect-entry", key)
+]
 # 运行日志保留内部错误码，HTTP 和流式接口会另外映射成公开错误码。
 DIAGNOSTIC_CODES = {
     "service.start_failed": (
@@ -428,7 +432,9 @@ class DeliveryTest(HandbookFiles):
                 self.assertEqual(error.code, 404)
                 self.assertEqual(error.headers["Cache-Control"], "no-cache")
             stage = "接口与部署页面"
-            self.verify(root, port, "platform", "--check-page", trace_key=trace_key)
+            self.verify(
+                root, port, "platform", "--check-page", *HANDBOOK_ENTRIES, trace_key=trace_key
+            )
             stage = "迁移契约"
             self.verify(root, port, "migration", "--compare", *MIGRATION_BASELINE)
             stage = "停止、日志关联与退出码"
@@ -490,7 +496,7 @@ class DeliveryTest(HandbookFiles):
                 API_PROXY_TARGET=f"http://127.0.0.1:{port}",
                 AGENT_DEV_PORT=str(proxy),
             ):
-                self.verify(root, proxy, "platform")
+                self.verify(root, proxy, "platform", *HANDBOOK_ENTRIES)
                 self.verify(root, port, "eval", "first_line")
                 batch = json.loads(
                     subprocess.check_output(

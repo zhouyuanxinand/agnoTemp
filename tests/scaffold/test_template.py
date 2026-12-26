@@ -76,7 +76,31 @@ TEST_DATA = (
     "tests/packaging/data/expected.txt",
 )
 
+PRIVATE_RESOURCES = (
+    ".agents/skills/authoring/references/credentials.md",
+    "backend/app/resources/knowledge/credentials.json",
+    "backend/app/resources/secrets/token.yaml",
+    "backend/app/resources/secret.backup/values.json",
+    "frontend/credentials.json",
+    "frontend/src/features/review/credentials.json",
+    "frontend/src/features/secret.feature.tsx",
+    "frontend/src/features/credentials.feature.tsx",
+    "tests/evals/secrets.jsonl",
+    "frontend/src/features/secrets/index.tsx",
+    "frontend/src/features/secrets/contract.ts",
+    "frontend/src/features/secrets/style.css",
+    "frontend/src/features/secrets/private.json",
+    "frontend/src/features/secrets/client.env.ts",
+    "frontend/src/features/review/secrets/values.json",
+    "frontend/public/secrets/private.json",
+    "frontend/public/credentials.old/values.json",
+    "backend/tests/data/secret.yaml",
+    "frontend/tests/fixtures/secrets/values.json",
+    "tests/integration/credentials.backup/values.json",
+)
+
 LOCAL_ONLY = (
+    *PRIVATE_RESOURCES,
     ".agents/config.toml",
     ".agents/skills/authoring.zip",
     ".agents/skills/authoring/draft.md",
@@ -84,7 +108,6 @@ LOCAL_ONLY = (
     ".agents/skills/authoring/scripts/helper.py",
     ".agents/skills/authoring/references/.notes.md",
     ".agents/skills/authoring/references/private.local.md",
-    ".agents/skills/authoring/references/credentials.md",
     "documents/archive/notes.md",
     "documents/archive/drafts/outline.txt",
     ".codex/config.toml",
@@ -122,13 +145,10 @@ LOCAL_ONLY = (
     "backend/app/resources/.private.json",
     "backend/app/resources/.cache/data.yaml",
     "backend/app/resources/knowledge/rules.local.yml",
-    "backend/app/resources/knowledge/credentials.json",
-    "backend/app/resources/secrets/token.yaml",
     "backend/app/resources/application.env.yml",
     "backend/app/resources/status_check/rules.environment.json",
     "backend/app/resources/status_check/debug.envrc.json",
     "backend/app/resources/status_check/backup.ENV.json",
-    "backend/app/resources/secret.backup/values.json",
     "backend/app/resources/build.tar.verification.json",
     "backend/app/.codex/helper.py",
     "backend/app/agents/.venv/lib/helper.py",
@@ -138,21 +158,8 @@ LOCAL_ONLY = (
     "frontend/src/features/review/node_modules/pkg/index.ts",
     "frontend/src/features/review/.vscode/settings.json",
     "frontend/src/features/review/labels.local.json",
-    "frontend/src/features/review/credentials.json",
-    "frontend/src/features/secret.feature.tsx",
-    "frontend/src/features/credentials.feature.tsx",
-    "tests/evals/secrets.jsonl",
-    "frontend/src/features/secrets/index.tsx",
-    "frontend/src/features/secrets/contract.ts",
-    "frontend/src/features/secrets/style.css",
-    "frontend/src/features/secrets/private.json",
-    "frontend/src/features/secrets/client.env.ts",
-    "frontend/src/features/review/secrets/values.json",
-    "frontend/public/secrets/private.json",
-    "frontend/public/credentials.old/values.json",
     "frontend/public/local.sqlite.json",
     "tests/integration/data/session.envrc.json",
-    "backend/tests/data/secret.yaml",
     "backend/tests/data/previous.db-backup.json",
     "frontend/tests/fixtures/.cache/labels.json",
     "frontend/tests/fixtures/mapping.local.json",
@@ -450,9 +457,10 @@ class TemplateTest(unittest.TestCase):
             private.write_bytes(b"api_key: synthetic-only\n")
             example = private.with_name("openai.example.yml")
             shutil.copy(ROOT / "backend/app/config/openai.example.yml", example)
-            excluded = root / "frontend/src/features/secrets/index.tsx"
-            excluded.parent.mkdir(parents=True, exist_ok=True)
-            excluded.write_bytes(b"")
+            for name in PRIVATE_RESOURCES:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"")
             # 先在临时索引登记合成文件，让归档排除规则独立于 .gitignore 接受验证。
             logs = root / "backend/logs/app/agent-sample-service/2026-03-01-0.log"
             logs.parent.mkdir(parents=True)
@@ -460,7 +468,8 @@ class TemplateTest(unittest.TestCase):
             store = root / "backend/logs/traces/dev.db-wal"
             store.parent.mkdir()
             store.touch()
-            protected = [p.relative_to(root).as_posix() for p in (private, excluded, logs, store)]
+            protected = [p.relative_to(root).as_posix() for p in (private, logs, store)]
+            protected.extend(PRIVATE_RESOURCES)
             git("add", "--", *protected)
             for name in protected:
                 self.assertIn(b"export-ignore: set", git("check-attr", "export-ignore", "--", name))
@@ -539,32 +548,36 @@ class TemplateTest(unittest.TestCase):
             new_branch = f"HEAD {base} refs/heads/new {'0' * len(base)}\n"
             self.assertEqual(check("--push", "origin", updates=new_branch).returncode, 0)
             self.assertEqual(check("--push", "other", updates=new_branch).returncode, 1)
-            name = "backend/logs/app/starter/2026-03-01-0.log"
-            path = root / name
-            path.parent.mkdir(parents=True)
-            path.write_bytes(b"synthetic-only")
-            git("add", "--force", "--", name)
+            private = ("backend/logs/app/starter/2026-03-01-0.log", *PRIVATE_RESOURCES)
+            for name in private:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"synthetic-only")
+            git("add", "--force", "--", *private)
             for args in (("--staged",), ()):
                 denied = check(*args)
                 self.assertEqual(denied.returncode, 1, denied.stderr)
-                self.assertIn(name, denied.stderr)
+                for name in private:
+                    self.assertIn(name, denied.stderr)
                 self.assertNotIn("synthetic-only", denied.stderr)
             git("commit", "-qm", "local")
-            git("rm", "-q", "--", name)
+            git("rm", "-q", "--", *private)
             self.assertEqual(check("--staged").returncode, 0)
             git("commit", "-qm", "removed")
             head = git("rev-parse", "HEAD")
             self.assertEqual(check().returncode, 0)
             result = check("--push", "origin", updates=new_branch.replace(base, head))
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn(name, result.stderr)
+            for name in private:
+                self.assertIn(name, result.stderr)
             self.assertNotIn(template, result.stderr)
             for previous in (base, "0" * len(base)):
                 result = check(
                     "--push", updates=f"refs/heads/main {head} refs/heads/main {previous}\n"
                 )
                 self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn(name, result.stderr)
+                for name in private:
+                    self.assertIn(name, result.stderr)
             self.assertEqual(
                 check("--push", updates=f"HEAD {base} refs/heads/main {base}\n").returncode, 0
             )

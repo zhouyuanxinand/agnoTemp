@@ -29,7 +29,7 @@ description: 排查 Agno 现有运行的慢请求、失败、超时、Token 用�
 | Team | [TeamSpec](../../../backend/app/teams/)，工厂接收 `settings` 和关键字 `streaming`，成员显式装配 | AG-UI |
 | Workflow | [WorkflowSpec](../../../backend/app/workflows/)，工厂接收 `settings`，声明步骤和最终输出 | 步骤 SSE |
 
-只向 `ENTRIES` 登记需要直接调用的入口。让普通和流式执行共用同一输出契约，复用[公共执行器](../../../backend/app/harness/execution.py)校验结果。提供可离线验证的 `local` 路径，按需绑定工具与[运行时技能](../../../backend/app/skills/)。
+只向 `ENTRIES` 登记需要直接调用的入口。让普通和流式执行共用同一输出契约，复用[公共执行器](../../../backend/app/harness/execution.py)校验结果。提供可离线验证的 `local` 路径，按需绑定工具与[运行时技能](../../../backend/app/skills/)。单个入口的特殊策略优先放在其工厂内，扩展公共配置前先核对现有机制能否满足需求。
 
 涉及工具或委派时，在[入口测试](../../../tests/README.md#最终交付验收)中独立核对必需动作与最终状态。写操作核对本次参数、前置校验和写入次数，拒绝时应无写入。对允许并行的动作只检查必要依赖。按用户确认的[步骤失败与重试策略](../../../documents/Agent开发操作手册.md#步骤失败与重试)模拟写入后响应丢失，检查后续动作和补偿结果。
 
@@ -42,7 +42,7 @@ description: 排查 Agno 现有运行的慢请求、失败、超时、Token 用�
 
 ## 联调并验收
 
-1. 为入口在 [SAMPLES](../../../tests/integration/smoke.py) 和 [previewCases](../../../frontend/tests/previewCases.ts) 分别写接口与可见页面预期。先复用通用调试台，需要专用展示时再按[前端设计](../agno-frontend-design/SKILL.md)补充契约与组件。
-2. 入口专属测试放在 `backend/tests/entries/` 和 `frontend/tests/entries/`。在 `backend/` 运行 `uv run --locked pytest -q tests/test_registry.py` 和受影响的入口测试。按[平台验收](../../../documents/Agent开发操作手册.md#平台验收)重启后端、刷新清单，核对 ID、类型、路由和能力。
+1. 从确认记录提取必交 ID，验收命令按 ID 重复传入 `--expect-entry`。独立编写 [SAMPLES](../../../tests/integration/smoke.py) 和 [previewCases](../../../frontend/tests/previewCases.ts)。确认全链路只读才用 `safety="read-only"`，涉及写入时提供[隔离检查](../../../tests/README.md#写入隔离)。无法证明隔离时只做静态检查或内存验证，不靠重放排障。按需采用[定制展示](../agno-frontend-design/SKILL.md)。
+2. 在 `backend/` 运行 `uv run --locked pytest -q tests/test_registry.py` 及 `tests/entries/` 中受影响的用例。通用页面登记预期即可，定制交互和展示在 `frontend/tests/entries/` 验证。改动前端测试后在 `frontend/` 运行 `pnpm run typecheck:tests` 和受影响的 Vitest 文件。按[平台验收](../../../documents/Agent开发操作手册.md#平台验收)重启后端、核对清单。
 3. 用同一份合成输入核对 JSON、原生表单及其流式结果、调试台事件流和最终输出。按响应头 `X-Correlation-ID` [联查日志](../../../documents/日志与可观测性规范.md)。执行前的 401 查 `auth.denied`，输入校验失败的 422 查 `http.request.rejected`。只有进入执行器后才查 `run.finished`，核对成功或失败终态与页面一致。日志不得包含正文和凭据。
-4. 按改动范围复验代理或[容器部署](../../../documents/Agent开发操作手册.md#容器部署)。交付时列出入口、验证命令、实际结果和未覆盖项。单独取得授权后才能调用付费模型或对外发布。
+4. 自主选择能证明交付结果的定向检查，按需复验代理或[容器部署](../../../documents/Agent开发操作手册.md#容器部署)。按确认项分别列出通过、失败、受阻或未执行及其证据。预检不代表已验证输出，接口通过不代表已验证页面。付费模型和对外发布需单独授权。
