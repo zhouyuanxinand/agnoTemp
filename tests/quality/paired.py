@@ -12,7 +12,8 @@ from pathlib import Path
 
 from scripts.check_boundaries import ROOT
 from skillhub.contract import digest, encode, parse, require
-from skillhub.source import REPO, commit, git
+from skillhub.install import receipt
+from skillhub.source import REPO, commit, git, safe
 from tests.scaffold.skillhub_baseline import ALL, destination
 from tests.scaffold.test_delivery import local_env
 from tests.scaffold.test_skillhub import command, select
@@ -20,6 +21,7 @@ from tests.scaffold.test_template import copy_template
 from tests.selfcheck import OPTIONAL
 
 from . import FAIL, PASS, replay
+from .provenance import compare_lock, source_expectations
 
 
 def effect_cases():
@@ -92,8 +94,15 @@ def release_cases(output):
 
 def compare_cases(repo, ref, name, observations):
     rows = parse(git(repo, "show", f"{ref}:skills/development/{name}/evals/cases.json"))
-    selected = [row for row in rows if row["select"]]
-    require(len(rows) - len(selected) == 3, "review exclusions")
+    selected = [row for row in rows if row["select"] is True]
+    excluded = [row for row in rows if row["select"] is False]
+    require(
+        len(excluded) == 3
+        and len(selected) + len(excluded) == len(rows)
+        and len({row["input"] for row in rows}) == len(rows)
+        and all(row["expect"].strip() and "｜" not in row["expect"] for row in excluded),
+        "review exclusions",
+    )
     counts = Counter()
     for cue, actual, step in observations:
         matches = [row for row in selected if cue in row["input"]]
@@ -104,7 +113,13 @@ def compare_cases(repo, ref, name, observations):
         require([actual, step] == expected, f"{name}: case {rows.index(row)+1} mismatch")
         counts[actual] += 1
     require(not selected, "unreviewed cases")
-    print(name, dict(counts), "拒选样例 3 条 · 自动路由未测")
+    print(
+        name,
+        "合成判定",
+        dict(counts),
+        f"已核对={sum(counts.values())}",
+        f"拒选样例库存={len(excluded)} 实际拒选未测 · 自动路由未测 · 客户端正文、调用及效果未测",
+    )
 
 
 def check_baseline(parent, ref):
@@ -126,46 +141,18 @@ def check_baseline(parent, ref):
         print("baseline refused before lock", name)
 
 
-def source_expectations(repo, ref, ids):
-    """锁定前从指定 Git 树读取清单和原始内容，不以待测锁、安装目录或索引为答案。"""
-    commit(repo, ref)
-    expected = {}
-    for sid in ids:
-        tree = f"{ref}:skills/{sid}"
-        names = git(repo, "ls-tree", "-rz", "--name-only", tree).decode().split("\0")[:-1]
-        files = {path: git(repo, "show", f"{tree}/{path}").decode() for path in names}
-        manifest = parse(files["manifest.yaml"])
-        require(manifest["skill_id"] == sid and manifest["version"], "source identity")
-        projection = {
-            k: v for k, v in files.items() if k not in ("manifest.yaml", manifest["evals"])
-        }
-        expected[sid] = (manifest["version"], digest(encode(files)), projection)
-    return expected
-
-
 def verify_installed(root, ref, expected):
-    locked = parse((root / "skills.lock").read_bytes())
-    snapshot = parse((root / "skills.snapshot").read_bytes())
-    rows = locked["packages"]
-    require(
-        locked["commit"] == ref and [row["skill_id"] for row in rows] == sorted(expected),
-        "lock selection",
-    )
-    require(
-        snapshot["lock_sha256"] == digest(encode(locked))
-        and set(snapshot["managed"]) == set(expected),
-        "snapshot",
-    )
-    for row in rows:
+    locked = parse(safe(root / "skills.lock").read_bytes())
+    snapshot = parse(safe(root / "skills.snapshot").read_bytes())
+    compare_lock(safe(root / "skills.yaml").read_bytes(), locked, ref, expected)
+    require(encode(snapshot) == encode(receipt(locked)), "snapshot")
+    for row in locked["packages"]:
         sid = row["skill_id"]
-        version, artifact, projected = expected[sid]
-        require(
-            row["version"] == version and row["artifact_sha256"] == artifact,
-            f"{sid}: package identity",
-        )
-        folder = destination(root, sid)
+        package = expected[sid]
+        version, artifact, projected = package.version, package.artifact, package.projection
+        folder = safe(destination(root, sid))
         actual = {
-            p.relative_to(folder).as_posix(): p.read_bytes().decode()
+            p.relative_to(folder).as_posix(): safe(p).read_bytes().decode()
             for p in folder.rglob("*")
             if p.is_file()
         }
@@ -204,7 +191,8 @@ def check_single(parent, ref, name, expected):
     output = command(single, "selfcheck", "--group", name, prefix=["-m", "tests"])
     require("FAIL=0 UNKNOWN=0 exit=0" in output, "missing single result")
     if name == "skill-effectiveness":
-        version, artifact, projection = expected[sid]
+        package = expected[sid]
+        version, artifact, projection = package.version, package.artifact, package.projection
         body = projection["SKILL.md"].split("---", 2)[2].strip().encode()
         evidence = (
             f"candidate={name} version={version} commit={ref} artifact_sha256={artifact} "
@@ -212,13 +200,11 @@ def check_single(parent, ref, name, expected):
         )
         require(evidence in output.splitlines(), "missing or inconsistent explicit read")
         print(evidence)
-    print("single", name, expected[sid][0], output.splitlines()[-1], flush=True)
+    print("single", name, expected[sid].version, output.splitlines()[-1], flush=True)
 
 
 def check_drift(parent, host, ref, expected):
     """在另一临时副本重算本机快照。即使锁和快照自洽，也须与指定来源相符。"""
-    from skillhub.install import receipt
-
     root = copy_template(str(parent / "drift"), source_root=host)
     original = (host / "skills.lock").read_bytes()
     sid = "development/skill-effectiveness"

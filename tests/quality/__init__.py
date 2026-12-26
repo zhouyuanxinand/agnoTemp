@@ -34,13 +34,18 @@ class Report:
             self.first = f"{line} {detail} next={hint}"
 
     def finish(self, required):
-        if not self.first:
-            for key in sorted(set(required) - self.observed.keys()):
-                self.at(*key)
-                self.check(UNKNOWN, hint="补跑缺失的必验步骤")
-            if not required or PASS not in self.observed.values():
-                self.at("coverage", "positive")
-                self.check(UNKNOWN, hint="至少取得一个完整正例")
+        need_positive = not self.first and (not required or PASS not in self.observed.values())
+        for case, step in sorted(set(required) - self.observed.keys()):
+            # 缺项不是已执行步骤，不能把它写入已运行轨迹或推测样本应为 PASS。
+            self.observed[case, step] = UNKNOWN
+            self.counts[UNKNOWN] += 1
+            line = f"未测 case={case} required={step} actual={UNKNOWN}"
+            print(line)
+            if self.first is None:
+                self.first = f"{line} next=补跑缺失的必验步骤"
+        if need_positive:
+            self.at("coverage", "positive")
+            self.check(UNKNOWN, hint="至少取得一个完整正例")
         code = int(self.first is not None)
         if self.first:
             print(f"首个问题 {self.first}")

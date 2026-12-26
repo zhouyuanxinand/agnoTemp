@@ -32,11 +32,12 @@ def quality_capabilities():
 
     caps = set()
     required = {
-        "skill-effectiveness": ("effectiveness", "binding.py"),
+        "skill-effectiveness": ("effectiveness", "binding.py", "provenance.py"),
         "badcase-replay": ("replay", "replay_cases.jsonl"),
         "release-verification": (
             "release",
             "binding.py",
+            "provenance.py",
             "../scaffold/skillhub_e2e.py",
             "../scaffold/test_skillhub.py",
         ),

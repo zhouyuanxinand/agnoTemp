@@ -1,0 +1,223 @@
+"""独立变异采集记录、策略和配对锁。只在临时目录内安装。"""
+
+import asyncio
+import io
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from dataclasses import replace
+from itertools import product
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts.check_boundaries import ROOT
+from skillhub.contract import encode, parse
+from skillhub.install import receipt
+from tests.scaffold.skillhub_baseline import CTX
+from tests.scaffold.test_skillhub import git
+
+from . import FAIL, PASS, UNKNOWN, Report, paired
+
+
+class EvidenceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.object(sys, "path", [str(ROOT / "backend"), *sys.path]):
+            from . import effectiveness, release
+
+        cls.effect = effectiveness
+        cls.release = release
+
+    def test_issuance_is_checked_for_both_inputs(self):
+        fx = self.effect
+        e = asyncio.run(fx.collect())
+        another = asyncio.run(fx.collect())
+        denial = asyncio.run(fx.collect(denied=True))
+        for value, verdict in (
+            (e.receipt.receipt_id, PASS),
+            ("unissued", UNKNOWN),
+            (another.receipt.receipt_id, FAIL),
+            (denial.receipt.receipt_id, FAIL),
+            ("", UNKNOWN),
+            (None, UNKNOWN),
+        ):
+            with self.subTest(receipt=value):
+                record = replace(e.receipt, receipt_id=value)
+                self.assertEqual(fx.assess(replace(e, receipt=record))[0], verdict)
+                self.assertEqual(fx.attributed(replace(e, receipt=None), [record]), verdict)
+                if verdict != PASS:
+                    self.assertNotEqual(
+                        fx.attributed(replace(e, receipt=record), [e.receipt]), PASS
+                    )
+        for forged in (
+            replace(e.receipt, success=False),
+            replace(e.receipt, attempt=replace(e.action, run="another"), success=False),
+            replace(e.receipt, attempt=replace(e.action, invocation="another")),
+        ):
+            for pool in ([e.receipt, forged], [forged, e.receipt]):
+                self.assertEqual(fx.attributed(replace(e, receipt=None), pool), FAIL)
+        self.assertEqual(fx.attributed(e, [e.receipt, e.receipt]), FAIL)
+        self.assertEqual(fx.attributed(e, [another.receipt]), UNKNOWN)
+        self.assertEqual(fx.attributed(e, [denial.receipt, e.receipt]), PASS)
+        forged = replace(denial.receipt, success=True)
+        self.assertEqual(fx.assess(replace(denial, receipt=forged))[0], FAIL)
+        self.assertEqual(fx.attributed(replace(denial, receipt=None), [forged]), FAIL)
+
+    def test_async_delivery_after_retry(self):
+        fx = self.effect
+        original = fx.page_adapter
+        log = []
+
+        async def record(actor, attempt, **options):
+            log.append(("start", attempt, asyncio.current_task()))
+            value = await original(actor, attempt, **options)
+            log.append(("end", attempt, asyncio.current_task()))
+            return value
+
+        delayed = []
+        with patch.object(fx, "page_adapter", record):
+            e = asyncio.run(fx.collect(delayed=delayed))
+        (late,) = delayed
+        self.assertIsNot(log[0][2], log[1][2])
+        self.assertEqual(
+            [(phase, item) for phase, item, _ in log],
+            [
+                ("start", late.attempt),
+                ("start", e.action),
+                ("end", e.action),
+                ("end", late.attempt),
+            ],
+        )
+        self.assertEqual(late.attempt.call, e.action.call)
+        self.assertNotEqual(late.attempt.attempt_id, e.action.attempt_id)
+        self.assertEqual(fx.attributed(e, [late]), UNKNOWN)
+        for pool in ([late, e.receipt], [e.receipt, late]):
+            self.assertEqual(fx.attributed(e, pool), PASS)
+        self.assertEqual(fx.attributed(e, [replace(e.receipt, receipt_id=late.receipt_id)]), FAIL)
+
+    def test_embedded_conflicts_survive_incomplete_actions(self):
+        fx = self.effect
+        e = asyncio.run(fx.collect())
+        denied = asyncio.run(fx.collect(denied=True))
+        self.assertEqual(fx.attributed(replace(denied, action=None), []), FAIL)
+        for action in (
+            e.action,
+            None,
+            replace(e.action, attempt_id=None),
+            replace(e.action, attempt_id=" "),
+        ):
+            for record in (
+                replace(e.receipt, success=False),
+                *(
+                    replace(e.receipt, attempt=replace(e.action, **diff))
+                    for diff in ({"run": "other"}, {"invocation": "other"}, {"page": 1})
+                ),
+            ):
+                sample = replace(e, action=action, receipt=record)
+                for pool in ([], [e.receipt], [denied.receipt]):
+                    self.assertEqual(fx.attributed(sample, pool), FAIL)
+            if action != e.action:
+                sample = replace(e, action=action, receipt=None)
+                self.assertEqual(fx.attributed(sample, [denied.receipt, e.receipt]), UNKNOWN)
+
+    def test_known_release_conflicts(self):
+        judge = self.release.judge
+        for expected, actual in product((None, "v"), repeat=2):
+            for available, record in product(
+                (None, True, False), (None, UNKNOWN, "receipt-x", FAIL, "wrong")
+            ):
+                if available is False or record in (FAIL, "wrong"):
+                    verdict = FAIL
+                elif expected and actual and available and record == "receipt-x":
+                    verdict = PASS
+                else:
+                    verdict = UNKNOWN
+                self.assertEqual(judge(expected, actual, available, record, "x"), verdict)
+        for key in (None, "", " "):
+            self.assertEqual(judge("v", "v", True, f"receipt-{key}", key), UNKNOWN)
+        self.assertEqual(judge("v1", "v2", None, None, "x"), FAIL)
+
+    def test_first_error_and_all_missing_steps(self):
+        for values in ((FAIL,), (UNKNOWN,), (PASS, PASS)):
+            report = Report("required")
+            with redirect_stdout(io.StringIO()) as log:
+                for value in values:
+                    report.at("case", "a")
+                    report.check(value)
+                first = report.first
+                self.assertEqual(report.finish({("case", step) for step in "abc"}), 1)
+            self.assertTrue(first)
+            self.assertEqual(report.first, first)
+            for step in "bc":
+                self.assertEqual(report.observed.get(("case", step)), UNKNOWN)
+                self.assertIn(f"未测 case=case required={step} actual=UNKNOWN", log.getvalue())
+
+    def test_independent_source_and_observation(self):
+        rel = self.release
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp).resolve()
+            root, repo = parent / "A", parent / "agnoTempSkills"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            policy = rel.publish(repo, "2.1.0")
+            rel.provision(root, policy)
+            binding = rel.bind(root)
+            read = binding.read()
+            self.assertFalse(hasattr(read, "version"))
+            self.assertEqual((read.name, read.body), (policy.name, policy.body))
+            for field in ("name", "version", "artifact", "body"):
+                altered = replace(binding.expected, **{field: "wrong"})
+                with self.assertRaises((ValueError, LookupError)):
+                    replace(binding, expected=altered).read()
+            expected = paired.source_expectations(repo, policy.commit, [CTX])
+            paired.verify_installed(root, policy.commit, expected)
+            lock = root / "skills.lock"
+            original = lock.read_bytes()
+            for key, value in (
+                ("owner", "elsewhere"),
+                ("version", "9.8.7"),
+                ("version", None),
+                ("artifact_sha256", "0" * 64),
+                ("catalog_sha256", "0" * 64),
+            ):
+                changed = parse(original)
+                row = changed if key == "catalog_sha256" else changed["packages"][0]
+                if value is None:
+                    del row[key]
+                else:
+                    row[key] = value
+                lock.write_bytes(encode(changed))
+                (root / "skills.snapshot").write_bytes(encode(receipt(changed)))
+                with self.assertRaises(ValueError):
+                    paired.verify_installed(root, policy.commit, expected)
+                if key == "version" and value:
+                    forged = replace(policy, version=value)
+                    with self.assertRaises(ValueError):
+                        rel.matrix(
+                            Report("pair"),
+                            (root,),
+                            "before",
+                            forged,
+                            forged,
+                            rel.BriefHistory(["schema", "operation"]),
+                            {},
+                            {"A": {}},
+                        )
+            self.assertEqual(lock.read_bytes(), encode(changed))
+
+    def test_pairing_inventory_is_not_client_coverage(self):
+        rows = [{"input": "positive", "expect": "PASS｜step", "select": True}] + [
+            {"input": str(i), "select": False, "expect": "不选本技能，不运行该组"} for i in range(3)
+        ]
+        with patch.object(paired, "git", return_value=encode(rows)), redirect_stdout(
+            io.StringIO()
+        ) as log:
+            paired.compare_cases(None, None, "sample", [("positive", PASS, "step")])
+        self.assertIn("已核对=1", log.getvalue())
+        self.assertIn("拒选样例库存=3", log.getvalue())
+        self.assertIn("实际拒选未测", log.getvalue())
+        self.assertIn("自动路由未测", log.getvalue())
+        rows[-1]["expect"] = ""
+        with patch.object(paired, "git", return_value=encode(rows)), self.assertRaises(ValueError):
+            paired.compare_cases(None, None, "sample", [("positive", PASS, "step")])

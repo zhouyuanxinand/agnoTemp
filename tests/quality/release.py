@@ -14,6 +14,7 @@ from tests.scaffold.test_skillhub import command, commit_source, git, sample, sa
 
 from . import FAIL, PASS, UNKNOWN
 from .binding import Binding, Identity, bind
+from .provenance import source_expectations
 
 # 会话按创建时的消费者和状态格式固定。两项目都在三个时点建会话。
 STAGES = ("before", "upgrade", "rollback")
@@ -75,52 +76,65 @@ class Session:
 
 
 def judge(expected, actual, available, receipt, operation):
-    if not expected or not actual:
-        return UNKNOWN
-    if expected != actual or available is False or receipt == FAIL:
+    known = isinstance(operation, str) and bool(operation.strip())
+    has_receipt = bool(receipt and receipt != UNKNOWN)
+    if available is False or receipt == FAIL:
         return FAIL
-    if available is not True or not receipt or receipt == UNKNOWN:
+    if expected and actual and expected != actual:
+        return FAIL
+    if known and has_receipt and receipt != f"receipt-{operation}":
+        return FAIL
+    if not expected or not actual or available is not True or not known or not has_receipt:
         return UNKNOWN
-    return PASS if receipt == f"receipt-{operation}" else FAIL
+    return PASS
 
 
-def create(root, cohort, expected, history, ledger, reader):
+def create(root, cohort, expected, history, ledger, reader, *, sources=None):
     operation = f"{root.name}-{cohort}"
-    binding = bind(root)
+    binding = bind(root, sources=sources)
+    binding.read()
     with history.bind(principal=root.name, session=cohort, component=reader.id):
         require(parse(recall_history(reader, "checkpoint")) == {"available": False}, "state leak")
         # 模拟已生效但客户端未收到回执，历史只存请求键。
         require(operation not in ledger, "duplicate action")
         ledger[operation] = f"receipt-{operation}"
-        history.remember("checkpoint", {"schema": binding.read().version, "operation": operation})
+        history.remember("checkpoint", {"schema": binding.expected.version, "operation": operation})
     return Session(binding, expected, operation)
 
 
-def matrix(report, projects, stage, base, upgrade, history, ledger, sessions):
+def matrix(report, projects, stage, base, upgrade, history, ledger, sessions, *, sources=None):
     reader = Agent(id="reader")
     for root in projects:
         project = root.name
         case = f"{project}-{stage}"
         report.at(case, stage)
         expected = upgrade if case == "A-upgrade" else base
-        fresh = create(root, stage, expected, history, ledger, reader)
+        fresh = create(root, stage, expected, history, ledger, reader, sources=sources)
         sessions[project][stage] = fresh
         for cohort, session in sessions[project].items():
             report.at(case, cohort)
-            actual = session.binding.read()
+            observed = session.binding.read()
+            pinned = session.binding.expected
+            actual = session.binding.source
             with history.bind(principal=project, session=cohort, component=reader.id):
                 observation = parse(recall_history(reader, "checkpoint"))
                 state = observation.get("facts")
-                receipt = resume(actual, state, ledger)
+                receipt = resume(pinned, state, ledger)
             status = judge(
                 session.expected, actual, observation.get("available"), receipt, session.operation
             )
+            if session.expected and session.expected != pinned:
+                status = FAIL
             matched = receipt == f"receipt-{session.operation}"
             report.check(
                 status,
                 detail=(
-                    f"default={fresh.binding.expected.version} pinned={session.expected.version} "
-                    f"loaded={actual.version} body_sha256={actual.body} "
+                    f"default={fresh.binding.expected.version} "
+                    f"policy={session.expected.version if session.expected else UNKNOWN} "
+                    f"bound={pinned.version} source={actual.version if actual else UNKNOWN} "
+                    f"commit={pinned.commit} artifact_sha256={pinned.artifact} "
+                    f"observed_name={observed.name} body_sha256={observed.body} "
+                    f"consumer_version={UNKNOWN} "
                     f"state={state and state.get('schema')} receipt_match={matched}"
                 ),
                 hint="核对消费者正文、会话状态及已生效操作的原回执",
@@ -136,6 +150,10 @@ def verify(report):
         git(repo, "init", "-q")
         base = publish(repo, "2.0.0")
         upgrade = publish(repo, "2.0.1")
+        sources = {
+            identity.commit: source_expectations(repo, identity.commit, [CTX])
+            for identity in (base, upgrade)
+        }
         a, b = parent / "A", parent / "B"
         report.at("A-before", "sync")
         reference = provision(a, base)
@@ -152,11 +170,13 @@ def verify(report):
         for root in (a, b):
             report.at(f"{root.name}-before", "existing")
             sessions[root.name] = {
-                "existing": create(root, "existing", base, history, ledger, Agent(id="reader"))
+                "existing": create(
+                    root, "existing", base, history, ledger, Agent(id="reader"), sources=sources
+                )
             }
 
         def observe(stage):
-            matrix(report, (a, b), stage, base, upgrade, history, ledger, sessions)
+            matrix(report, (a, b), stage, base, upgrade, history, ledger, sessions, sources=sources)
 
         observe("before")
         report.at("A-upgrade", "sync")

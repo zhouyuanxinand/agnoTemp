@@ -18,7 +18,7 @@ from tests.integration.smoke import same_json
 from tests.scaffold.skillhub_baseline import CTX
 
 from . import FAIL, PASS, UNKNOWN
-from .binding import Identity, bind
+from .binding import Identity, Observation, bind
 
 REQUIRED = {
     ("explicit", "call"),
@@ -45,6 +45,8 @@ class Load:
     run: str
     invocation: str
     identity: Identity
+    observed: Observation
+    source: Identity | None
 
 
 @dataclass(frozen=True)
@@ -71,6 +73,10 @@ class Receipt:
     attempt: Attempt
     receipt_id: str
     success: bool
+
+
+# 仅由本进程分页适配器在取得真实响应后签发。采集记录的副本不携带写入权。
+_issued: dict[str, Receipt] = {}
 
 
 @dataclass(frozen=True)
@@ -135,6 +141,8 @@ def assess(e):
         conflict(e.run, load.run)
         or conflict(e.invocation, load.invocation)
         or (isinstance(e.candidate, Identity) and mismatch(e.candidate, load.identity))
+        or (isinstance(load.observed, Observation) and mismatch(load.observed, load.identity))
+        or (isinstance(load.source, Identity) and mismatch(load.source, load.identity))
     ):
         return FAIL, "wrong-load"
     if isinstance(a, Attempt) and (
@@ -156,6 +164,13 @@ def assess(e):
             return FAIL, "wrong-receipt"
         if r.success is False:
             return FAIL, "tool-rejected"
+        if present(r.receipt_id):
+            issued = _issued.get(r.receipt_id)
+            if issued and (
+                (isinstance(r.attempt, Attempt) and mismatch(issued.attempt, r.attempt))
+                or (type(r.success) is bool and r.success != issued.success)
+            ):
+                return FAIL, "issuance-conflict"
 
     required = ("candidate", "load", "action", "receipt", "finished")
     stages = e.stages or ()
@@ -173,6 +188,8 @@ def assess(e):
     if (
         not isinstance(load, Load)
         or not isinstance(load.identity, Identity)
+        or not isinstance(load.observed, Observation)
+        or not present(load.observed.name, load.observed.body)
         or not present(load.run, load.invocation, *vars(load.identity).values())
     ):
         return UNKNOWN, "missing-load"
@@ -193,25 +210,37 @@ def assess(e):
         or type(r.success) is not bool
     ):
         return UNKNOWN, "missing-receipt"
+    if r.receipt_id not in _issued:
+        return UNKNOWN, "unissued"
+    if _issued[r.receipt_id] != r:
+        return FAIL, "issuance-conflict"
     if stages != required:
         return UNKNOWN, "missing-stage"
     return PASS, "confirmed"
 
 
 def attributed(e, receipts):
-    """先按运行和尝试筛选。仅找到异次回执时仍缺证，已归入本次的错配由 assess 拒绝。"""
-    if not isinstance(e.action, Attempt) or not present(*e.action.key):
-        return assess(replace(e, receipt=None))[0]
-    matches = [
-        r
-        for r in receipts or ()
-        if isinstance(r, Receipt)
-        and isinstance(r.attempt, Attempt)
-        and r.attempt.key == e.action.key
-    ]
+    """池必须独立提供同次证据。先保留内嵌冲突，不能用成功池覆盖。"""
+    embedded = assess(e)[0]
+    if embedded == FAIL or not identified(e.action):
+        return embedded
+    pool = tuple(r for r in receipts or () if isinstance(r, Receipt))
+    matches = [r for r in pool if isinstance(r.attempt, Attempt) and r.attempt.key == e.action.key]
     if len(matches) > 1:
         return FAIL
-    return assess(replace(e, receipt=matches[0] if matches else None))[0]
+    if not matches:
+        return UNKNOWN
+    current = matches[0]
+    if present(current.receipt_id) and any(
+        r.receipt_id == current.receipt_id and r != current for r in pool
+    ):
+        return FAIL
+    pooled = assess(replace(e, receipt=current))[0]
+    if pooled == FAIL or e.receipt is None:
+        return pooled
+    if embedded != PASS or pooled != PASS:
+        return UNKNOWN
+    return PASS if current == e.receipt else FAIL
 
 
 def fewer_retries(baseline, enabled):
@@ -235,7 +264,7 @@ def business(e):
     return PASS if e.result is True else UNKNOWN
 
 
-async def page_adapter(agent, attempt):
+async def page_adapter(agent, attempt, *, delay=None):
     """回执在调用端采集。运行来自活动上下文，成功目标和页码由工具响应提供。"""
     current = execution.active_run.get().identity["run_id"]
     response = parse(await read_result_page(agent, attempt.target, attempt.page))
@@ -246,11 +275,34 @@ async def page_adapter(agent, attempt):
         if not all(k in response for k in ("handle", "page", "rows")):
             return None, None
         actual = replace(actual, target=response["handle"], page=response["page"])
-    return Receipt(actual, uuid4().hex, response["available"]), response.get("rows")
+    if delay is not None:
+        started, release = delay
+        started.set()
+        await release.wait()
+    receipt = Receipt(actual, uuid4().hex, response["available"])
+    require(receipt.receipt_id not in _issued, "duplicate issuance")
+    _issued[receipt.receipt_id] = receipt
+    return receipt, response.get("rows")
+
+
+async def retry_page(actor, reader, first, delayed):
+    """只读探针。首轮取到结果后阻塞交付，等重试真正完成再释放。"""
+    started, release = asyncio.Event(), asyncio.Event()
+    async with asyncio.TaskGroup() as tasks:
+        pending = tasks.create_task(page_adapter(actor, first, delay=(started, release)))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        done, _ = await asyncio.wait({pending}, timeout=0.001)
+        require(not done, "expected a pending read")
+        retry = first.retry()
+        receipt, data = await page_adapter(reader, retry)
+        release.set()
+    late, _ = pending.result()
+    delayed.append(late)
+    return retry, receipt, data
 
 
 async def collect(*, enabled=True, read=True, act=True, denied=False, delayed=None):
-    """采集一次尝试。提供 delayed 时，模拟首次只读查询超时，暂存迟到回执供核对。"""
+    """采集一次尝试。提供 delayed 时，首轮只读查询异步迟到，保留独立回执。"""
     actor = Agent(id="reader")
     invocation = uuid4().hex if enabled else ""
     events, stages = [], []
@@ -273,7 +325,11 @@ async def collect(*, enabled=True, read=True, act=True, denied=False, delayed=No
                 stages.append("candidate")
             if binding and read:
                 loaded = Load(
-                    execution.active_run.get().identity["run_id"], invocation, binding.read()
+                    execution.active_run.get().identity["run_id"],
+                    invocation,
+                    binding.expected,
+                    binding.read(),
+                    binding.source,
                 )
                 stages.append("load")
             if act:
@@ -295,14 +351,12 @@ async def collect(*, enabled=True, read=True, act=True, denied=False, delayed=No
                     page,
                     attempt_id=uuid4().hex,
                 )
-                if delayed is not None:
-                    # 同一运行、同一动作和分页参数。按尝试拆分，旧响应不进入重试证据。
-                    late, _ = await page_adapter(actor, action)
-                    delayed.append(late)
-                    action = action.retry()
                 stages.append("action")
                 reader = Agent(id="unbound") if denied else actor
-                receipt, data = await page_adapter(reader, action)
+                if delayed is not None:
+                    action, receipt, data = await retry_page(actor, reader, action, delayed)
+                else:
+                    receipt, data = await page_adapter(reader, action)
                 if receipt:
                     stages.append("receipt")
                 if data is not None:
@@ -330,7 +384,11 @@ async def exercise(report):
         print(
             f"candidate={identity.name} version={identity.version} commit={identity.commit} "
             f"artifact_sha256={identity.artifact} installed_sha256={identity.installed} "
-            f"body_sha256={identity.body}"
+            f"body_sha256={good.loaded.observed.body}"
+        )
+        print(
+            f"binding=lock source_version={good.loaded.source.version if good.loaded.source else UNKNOWN} "
+            f"observed_name={good.loaded.observed.name} consumer_version={UNKNOWN}"
         )
     report.check(status, detail=f"source=explicit-adapter reason={reason}")
     report.at("explicit", "result")

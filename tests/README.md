@@ -56,7 +56,7 @@ python -m tests selfcheck --group release-verification
 
 - **生效证据**　[采集器](quality/effectiveness.py)在宿主 `observe_run` 中显式读取锁定的 `runtime/task-context`，比对清单、安装快照、包摘要、实际投影摘要和 Agno 返回的正文摘要。仅装开发包时，由测试驱动显式读取 `development/skill-effectiveness`，不把开发包注入 Agno。所选包缺文件时停止。适配器用运行、调用、尝试、工具、目标句柄、页码、回执 ID 和阶段顺序核对同次分页。业务结果另查 `run.finished` 与合成末页内容。完整观测确认未加载或未执行判 FAIL，仅有候选或缺动作日志判 UNKNOWN。找不到本次回执为 UNKNOWN，冒用异次回执为 FAIL。关闭技能也能读到同一结果。单对实测不推断自动选择和普遍提升。
 
-  每条证据只记录一次尝试。执行器在发起时分配 `attempt_id`，超时后即使沿用同一逻辑动作 `call`，重试也要换新编号。适配器保留原编号，不能按回执到达顺序补填。`attributed` 在回执池中按 `run + invocation + call + attempt_id` 精确筛选，再核对工具、目标、页码和回执 ID。仅有旧回执或必要标识缺失（含旧格式缺少尝试编号）判 UNKNOWN。新旧回执并存只核本次，明确将旧回执传给 `assess` 冒充本次、同次有冲突或明确执行失败均判 FAIL。超时演练仅对只读分页工具暂缓返回首张回执，不重发外部写入。
+  每条证据只记录一次尝试。执行器在发起时分配 `attempt_id`，超时后即使沿用同一逻辑动作 `call`，重试也要换新编号。适配器保留原编号，不能按回执到达顺序补填。`attributed` 在回执池中按 `run + invocation + call + attempt_id` 精确筛选，再核对工具、目标、页码和回执 ID。仅有旧回执或必要标识缺失（含旧格式缺少尝试编号）判 UNKNOWN。新旧回执并存只核本次，明确将旧回执传给 `assess` 冒充本次、同次有冲突或明确执行失败均判 FAIL。回执由本机分页适配器收到工具响应后签发，进程内保留独立登记。未签发编号判 UNKNOWN，借号、同号异文、同次重复、内嵌冲突与拒绝判 FAIL。池独立核验，缺动作时不借用池证。超时演练只对只读分页工具启用，首个协程暂缓交付，超时后重试完成才释放旧回执，不重发外部写入。
 
   在发起调用前保留独立的 `PageRequest`，核对预定工具、目标和页码。动作和回执彼此相符也不能替代此项。先检查已知摘要冲突、参数偏离和明确拒绝，再判断其余证据是否齐全。
 
@@ -66,12 +66,12 @@ python -m tests selfcheck --group release-verification
 
   `compare(old, new, failure, goal, *, plan=None, detailed=False)` 接收两份（条件、事件序列、终态或汇总）。用 `plan=ExportPlan(事前目标, ("pending", "ready"))` 核实原失败与修复。省略计划时只能确认两轮目标一致，无法证明目标符合外部记录。用 `detailed=True` 获取字段级定位。只忽略事件顶层的随机 `event_id` 和采集时刻 `observed_at`，保留虚拟时间、业务顺序和尝试。单轮核查用 `check_trace`。紧凑映射只支持固定零库存的一次查询和一次决策，核对同一目标下 allow 改为 reject。它无法证明真实请求、时序、重试或外部交付。其他协议、任意长度的原始轨迹及混用两种格式均不能通过。
 
-- **版本一致性**　[演练](quality/release.py)在临时 Git 仓生成两个合成版本，调用真实 lock、update、sync --frozen、check 和离线 rollback。预定 A 默认 2.0.0 → 2.0.1 → 2.0.0，B 始终 2.0.0。每个会话保留创建时的 Agno 消费者，用相同会话身份读取正文和 BriefHistory 检查点。基线先有存量会话，每阶段各建一个并复测全部旧会话，共 18 格。回退后升级期创建的 A 会话仍用 2.0.1。缺旧缓存时应拒绝并保持现场，恢复缓存后另验真正回退。版本冲突停止，未决动作只查合成账本，不自动重发。回退无法撤销已生效操作。此策略只适用于探针，未验证分布式缓存、持久队列或生产会话。
+- **版本一致性**　[演练](quality/release.py)在临时 Git 仓生成两个合成版本，调用真实 lock、update、sync --frozen、check 和离线 rollback。预定 A 默认 2.0.0 → 2.0.1 → 2.0.0，B 始终 2.0.0。矩阵分列事先策略、绑定版本和独立 Git 来源版本。回退断源时沿用断源前从固定 Git 树读出的包。消费者只实测名称和正文摘要，不返回版本号，标为 consumer_version=UNKNOWN。缺少独立来源的本地绑定不能证明版本。每个会话保留创建时的 Agno 消费者，用相同会话身份读取正文和 BriefHistory 检查点。基线先有存量会话，每阶段各建一个并复测全部旧会话，共 18 格。回退后升级期创建的 A 会话仍用 2.0.1。缺旧缓存时应拒绝并保持现场，恢复缓存后另验真正回退。版本冲突停止，未决动作只查合成账本，不自动重发。回退无法撤销已生效操作。此策略只适用于探针，未验证分布式缓存、持久队列或生产会话。
 
 **双仓复验**　保留本机完整宿主历史（含 `945a2e8`）、模板三包锁、完整技能 Git 仓及 tar。默认从同级 `agnoTempSkills` 只读取得指定提交。技能仓位于其他目录时可加 `--source <本机仓库路径>`。以下三条配对命令分别适用于持有对应候选对象的开发副本。
 
 ```sh
-python -m tests check tests.quality.test_quality
+python -m tests check tests.quality.test_quality tests.quality.test_evidence
 python -m tests.quality.paired --ref ab57423f6e88e64f60f2566f718e3875d1f85caf
 python -m tests.quality.paired --ref 0b0c42796f224cdbb8f69af5fda54a3606df3311
 python -m tests.quality.paired --ref 9ff105dfb396101219de766ef322d81c3ff5977c
