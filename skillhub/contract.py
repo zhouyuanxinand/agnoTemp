@@ -37,6 +37,7 @@ def digest(data):
 
 
 def split(sid):
+    require(isinstance(sid, str), "skill id must be text")
     match = re.fullmatch(ID, sid)
     require(match and len(match[2]) <= 64, f"invalid skill id {sid}")
     return match.groups()
@@ -93,6 +94,65 @@ def reject_uri_autolinks(text, sid, path):
     parser.parse(text)
 
 
+MANIFEST_FIELDS = frozenset(
+    {
+        "schema_version",
+        "skill_id",
+        "version",
+        "kind",
+        "owner",
+        "tags",
+        "requires",
+        "tools",
+        "data_class",
+        "evals",
+    }
+)
+VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
+
+
+def validate_manifest(sid, m):
+    kind, _ = split(sid)
+    require(
+        isinstance(m, dict) and m.keys() == MANIFEST_FIELDS, "check manifest fields/dependencies"
+    )
+    require(
+        type(m["schema_version"]) is int
+        and m["schema_version"] == 1
+        and m["skill_id"] == sid
+        and m["kind"] == kind,
+        "check id/kind/schema",
+    )
+    require(
+        isinstance(m["version"], str)
+        and re.fullmatch(VERSION, m["version"])
+        and isinstance(m["owner"], str)
+        and re.fullmatch("[a-z][a-z0-9-]*", m["owner"]),
+        "check version/owner",
+    )
+    req = m["requires"]
+    require(
+        isinstance(req, dict)
+        and set(req) == {"host", "host_contract", "tool_contract", "capabilities"}
+        and all(
+            isinstance(req[k], str) and req[k].strip() and req[k].isprintable()
+            for k in ("host", "host_contract", "tool_contract")
+        ),
+        "check host contract/dependencies",
+    )
+    for values in (m["tags"], m["tools"], req["capabilities"]):
+        require(
+            isinstance(values, list)
+            and all(isinstance(v, str) and re.fullmatch("[a-z][a-z0-9_-]*", v) for v in values)
+            and len(set(values)) == len(values),
+            "check tags/tools/capabilities",
+        )
+    require(
+        req["capabilities"] and m["data_class"] == "synthetic" and m["evals"] == "evals/cases.json",
+        "check capabilities/data/evals",
+    )
+
+
 def validate(sid, files):
     """Archive is the canonical path -> exact UTF-8 text map. All modes fixed 100644."""
     kind, name = split(sid)
@@ -134,53 +194,7 @@ def validate(sid, files):
             )
     summary = description(files["SKILL.md"], name)
     m = parse(files["manifest.yaml"])
-    require(
-        set(m)
-        == {
-            "schema_version",
-            "skill_id",
-            "version",
-            "kind",
-            "owner",
-            "tags",
-            "requires",
-            "tools",
-            "data_class",
-            "evals",
-        },
-        "check manifest fields/dependencies",
-    )
-    require(
-        type(m["schema_version"]) is int
-        and m["schema_version"] == 1
-        and m["skill_id"] == sid
-        and m["kind"] == kind,
-        "check id/kind/schema",
-    )
-    require(
-        re.fullmatch(r"\d+\.\d+\.\d+", m["version"])
-        and re.fullmatch("[a-z][a-z0-9-]*", m["owner"]),
-        "check version/owner",
-    )
-    req = m["requires"]
-    require(
-        set(req) == {"host", "host_contract", "tool_contract", "capabilities"}
-        and all(
-            isinstance(req[k], str) and req[k] for k in ("host", "host_contract", "tool_contract")
-        ),
-        "check host contract/dependencies",
-    )
-    for values in (m["tags"], m["tools"], req["capabilities"]):
-        require(
-            isinstance(values, list)
-            and len(set(values)) == len(values)
-            and all(re.fullmatch("[a-z][a-z0-9_-]*", v) for v in values),
-            "check tags/tools/capabilities",
-        )
-    require(
-        req["capabilities"] and m["data_class"] == "synthetic" and m["evals"] == "evals/cases.json",
-        "check capabilities/data/evals",
-    )
+    validate_manifest(sid, m)
     cases = parse(files[m["evals"]])
     require(
         isinstance(cases, list) and {c["select"] for c in cases} == {True, False},

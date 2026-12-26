@@ -20,6 +20,7 @@ from tests.scaffold.skillhub_baseline import (
     destination,
     tools,
 )
+from tests.scaffold.skillhub_intent import tags
 from tests.scaffold.test_delivery import local_env
 from tests.scaffold.test_skillhub import command, git, save, select
 
@@ -52,18 +53,27 @@ def discover(root):
         in (candidates["agno-selfcheck"].parent / "agents/openai.yaml").read_text()
     )
     description = doc.splitlines()[2]
+    assert all(term in description for term in ("工具绑定", "离线自检"))
     cases = [
         ("$agno-selfcheck", True),
         ("检查新入口的输入和工具绑定，做离线自检", True),
         ("翻译一句话", False),
         ("选择新项目架构", False),
+        ("自检一下", True),
+        ("刚改了工具关联，请跑检查", True),
+        ("请帮忙校验工具注册", True),
+        ("翻译“工具绑定”", False),
+        ("别跑离线自检，只需解释工具绑定", False),
     ]
     for prompt, expected in cases:
-        selected = prompt == "$agno-selfcheck" or all(
-            term in prompt and term in description for term in ("工具绑定", "离线自检")
-        )
-        assert selected == expected
-    print("Z02 files", sorted(candidates), "simulated only", cases, "real assistant untested")
+        assert tags(prompt) == ({DEV} if expected else set())
+    print(
+        "Z02 files",
+        sorted(candidates),
+        "simulated labels only",
+        len(cases),
+        "real assistant selection, read, execution and outcome untested",
+    )
 
 
 def provision(root, ids):

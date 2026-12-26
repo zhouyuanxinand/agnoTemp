@@ -15,6 +15,7 @@ from skillhub.contract import digest, encode, parse, require
 from skillhub.install import receipt
 from skillhub.source import REPO, commit, git, safe
 from tests.scaffold.skillhub_baseline import ALL, destination
+from tests.scaffold.skillhub_intent import tags
 from tests.scaffold.test_delivery import local_env
 from tests.scaffold.test_skillhub import command, select
 from tests.scaffold.test_template import copy_template
@@ -122,6 +123,16 @@ def compare_cases(repo, ref, name, observations):
     )
 
 
+def check_labels(repo, ref, name):
+    """在已知的合成语料上逐条比对，不能推断真实客户端选用。"""
+    sid = f"development/{name}"
+    rows = parse(git(repo, "show", f"{ref}:skills/{sid}/evals/cases.json"))
+    for row in rows:
+        hits = tags(row["input"])
+        require(len(hits) <= 1 and (sid in hits) == row["select"], f"{name}: offline label")
+    print(f"{name} 静态标签核对={len(rows)} 实际选择未测")
+
+
 def check_baseline(parent, ref):
     old = parent / "old"
     baseline = "945a2e853698eeec0e2540ff2716c431a6598aad"
@@ -186,7 +197,7 @@ def check_single(parent, ref, name, expected):
     select(single, [sid])
     command(single, "lock", "--ref", ref)
     command(single, "sync", "--frozen")
-    command(single, "check")
+    command(single, "check", "--ref", ref)
     verify_installed(single, ref, {sid: expected[sid]})
     output = command(single, "selfcheck", "--group", name, prefix=["-m", "tests"])
     require("FAIL=0 UNKNOWN=0 exit=0" in output, "missing single result")
@@ -267,7 +278,7 @@ def verify(ref, source=REPO):
         select(host, ids)
         command(host, "lock", "--ref", ref)
         command(host, "sync", "--frozen")
-        command(host, "check")
+        command(host, "check", "--ref", ref)
         verify_installed(host, ref, expected)
         for name in OPTIONAL:
             output = command(host, "selfcheck", "--group", name, prefix=["-m", "tests"])
@@ -280,6 +291,7 @@ def verify(ref, source=REPO):
             else:
                 observations = release_cases(output)
             compare_cases(repo, ref, name, observations)
+            check_labels(repo, ref, name)
         check_drift(parent, host, ref, expected)
 
 

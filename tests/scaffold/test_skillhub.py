@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 
 from skillhub.contract import LIMIT, catalog, digest, encode, parse, validate
-from skillhub.source import selection
+from skillhub.install import receipt
+from skillhub.source import CONFIG, LOCK, selection, validate_lock
 from tests.scaffold.skillhub_baseline import CTX, DEV, clean, destination, tools
 from tests.scaffold.test_delivery import local_env
 
@@ -302,6 +303,142 @@ class SkillHubTest(unittest.TestCase):
             parse('{"skills":[],"skills":[]}')
         with self.assertRaisesRegex(ValueError, "source"):
             selection(encode({"source": "elsewhere", "skills": [CTX]}))
+
+    def test_lock_structure(self):
+        from copy import deepcopy
+
+        data, base = CONFIG.read_bytes(), parse(LOCK.read_bytes())
+        validate_lock(data, base)
+        # Every field is mandatory. Exercise each row, not only the final package.
+        for index in [None, *range(len(base["packages"]))]:
+            lock = deepcopy(base)
+            part = lock if index is None else lock["packages"][index]
+            for key in list(part):
+                value = part.pop(key)
+                with self.subTest(index=index, missing=key), self.assertRaises(ValueError):
+                    validate_lock(data, lock)
+                part[key] = value
+            for field, invalid in {
+                "schema_version": [True, 1.0],
+                "unexpected": [False],
+                "commit": [None, "0" * 40, "HEAD"],
+                "packages": [{}, [None], [False]],
+                "version": [None, 1, False, "", "bad", "1.0", "01.0.1", "1.0.0-rc", "١.2.3"],
+                "requires": [[], 1, None],
+                "tools": ["", [[]], ["bad name"], ["duplicate"] * 2],
+                "description": [" ", 1, "x" * 1025],
+                "example": ["", []],
+                "skill_id": [[], "../other", "runtime/" + "a" * 65],
+                "owner": ["", True],
+                "tags": [[None], {}],
+                "artifact_sha256": ["A" * 64, 4],
+            }.items():
+                if field in part or field == "unexpected":
+                    for bad in invalid:
+                        broken = deepcopy(lock)
+                        (broken if index is None else broken["packages"][index])[field] = bad
+                        with (
+                            self.subTest(index=index, key=field, bad=bad),
+                            self.assertRaises(ValueError),
+                        ):
+                            validate_lock(data, broken)
+        for malformed in [None, False, [], {"packages": {}}]:
+            with self.assertRaises(ValueError):
+                validate_lock(data, malformed)
+
+    def test_fixed_source_check_is_read_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            root = clean(parent / "demo")
+            repo = parent / "agnoTempSkills"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            ref = commit_source(repo, {CTX: sample(CTX)})
+            select(root, [CTX])
+            command(root, "lock", "--ref", ref)
+            command(root, "sync", "--frozen")
+            shutil.rmtree(root / ".skillhub/cache")
+            self.assertIn("source=fixed-ref", command(root, "check", "--ref", ref))
+            self.assertFalse((root / ".skillhub/cache").exists())
+            command(root, "check", "--ref", "1" * 40, fail="expected source commit")
+            path = root / "skills.lock"
+            base = parse(path.read_bytes())
+            for row, key, value in (
+                (True, "version", "9.8.7"),
+                (True, "owner", "other"),
+                (True, "artifact_sha256", "a" * 64),
+                (False, "catalog_sha256", "b" * 64),
+            ):
+                modified = parse(encode(base))
+                (modified["packages"][0] if row else modified)[key] = value
+                path.write_bytes(encode(modified))
+                (root / "skills.snapshot").write_bytes(encode(receipt(modified)))
+                self.assertIn("local-only", command(root, "check"))
+                command(root, "check", "--ref", ref, fail="differs from fixed source")
+                command(root, "sync", "--frozen", fail="digest mismatch")
+                self.assertEqual(path.read_bytes(), encode(modified))
+            path.write_bytes(encode(base))
+            (root / "skills.snapshot").write_bytes(encode(receipt(base)))
+            repo.rename(parent / "absent")
+            self.assertIn("source=unverified", command(root, "check"))
+            command(root, "check", "--ref", ref, fail="independent local checkout")
+
+    def test_list_separates_intent_lock_catalog_and_disk(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            root = clean(parent / "demo")
+            repo = parent / "agnoTempSkills"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            first = commit_source(repo, {CTX: sample(CTX)})
+            select(root, [CTX])
+            command(root, "lock", "--ref", first)
+            command(root, "sync", "--frozen")
+            second = commit_source(repo, {CTX: sample(CTX), DEV: sample(DEV)})
+
+            def listings(*args):
+                locked = root / "skills.lock"
+                before = locked.read_bytes() if locked.exists() else None
+                rows = [json.loads(line) for line in command(root, "list", *args).splitlines()]
+                self.assertEqual(locked.read_bytes() if locked.exists() else None, before)
+                return {row["skill_id"]: row for row in rows}
+
+            def expect(row, *expected):
+                self.assertEqual(
+                    tuple(row[k] for k in ("desired", "locked", "installed", "drift")), expected
+                )
+                self.assertEqual(row["selected"], row["desired"])
+
+            expect(listings()[CTX], True, True, True, False)
+            select(root, [DEV])
+            rows = listings()
+            expect(rows[CTX], False, True, True, True)
+            expect(rows[DEV], True, False, False, True)
+            self.assertTrue(rows[DEV]["manifest_drift"])
+            self.assertFalse(rows[DEV]["in_catalog"])
+            self.assertIsNone(rows[DEV]["version"])
+            rows = listings("--ref", second)
+            self.assertTrue(rows[DEV]["in_catalog"])
+            self.assertEqual(rows[DEV]["catalog_ref"], second)
+            self.assertEqual(rows[CTX]["locked_commit"], first)
+            command(root, "lock", "--ref", second)
+            rows = listings()
+            expect(rows[DEV], True, True, False, True)
+            expect(rows[CTX], False, False, True, True)
+            self.assertTrue(rows[CTX]["snapshot_drift"])
+            command(root, "sync", "--frozen")
+            select(root, [CTX, DEV])
+            expect(listings()[CTX], True, False, False, True)
+            select(root, [DEV])
+            expect(listings()[CTX], False, False, False, False)
+            body = destination(root, DEV) / "SKILL.md"
+            body.write_text("locally modified")
+            expect(listings()[DEV], True, True, None, True)
+            body.unlink()
+            destination(root, DEV).rename(root / "moved")
+            expect(listings()[DEV], True, True, False, True)
+            (root / "skills.lock").unlink()
+            expect(listings("--ref", second)[DEV], True, None, False, None)
 
     def test_cycle(self):
         with tempfile.TemporaryDirectory() as directory:

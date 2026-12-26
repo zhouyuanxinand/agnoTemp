@@ -6,7 +6,19 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .contract import LIMIT, RESOURCE, RULE, catalog, digest, encode, parse, require, split
+from .contract import (
+    LIMIT,
+    MANIFEST_FIELDS,
+    RESOURCE,
+    RULE,
+    catalog,
+    digest,
+    encode,
+    parse,
+    require,
+    split,
+    validate_manifest,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "../agnoTempSkills"
@@ -50,7 +62,10 @@ def git(repo, *args):
 
 
 def commit(repo, ref):
-    require(re.fullmatch("[0-9a-f]{40}", ref), "supply a full 40-character commit SHA")
+    require(
+        isinstance(ref, str) and re.fullmatch("[0-9a-f]{40}", ref),
+        "supply a full 40-character commit SHA",
+    )
     require(
         safe(repo / ".git").exists()
         and git(repo, "rev-parse", "--show-toplevel").decode().strip() == str(repo),
@@ -97,13 +112,16 @@ def read_source(ref):
 def selection(data):
     config = parse(data)
     require(
-        set(config) == {"source", "skills"} and config["source"] == SOURCE,
+        isinstance(config, dict)
+        and set(config) == {"source", "skills"}
+        and config["source"] == SOURCE,
         "source not approved: use ../agnoTempSkills",
     )
     ids = config["skills"]
-    require(isinstance(ids, list) and len(ids) == len(set(ids)), "use unique skill IDs")
+    require(isinstance(ids, list), "expected a list of skill IDs")
     for sid in ids:
         split(sid)
+    require(len(ids) == len(set(ids)), "use unique skill IDs")
     return sorted(ids)
 
 
@@ -134,26 +152,78 @@ def make_lock(data, ref, rows, packages):
     }
 
 
-def validate_lock(data, locked):
-    ids = selection(data)
+LOCK_FIELDS = {
+    "schema_version",
+    "source",
+    "commit",
+    "manifest_sha256",
+    "catalog_sha256",
+    "build_rule",
+    "tool_contract",
+    "packages",
+}
+ROW_FIELDS = MANIFEST_FIELDS | {"description", "example", "artifact_sha256", "installed_sha256"}
+
+
+def validate_digest(value):
+    require(isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value), "invalid digest")
+
+
+def validate_structure(locked):
+    """Validate the previous lock independently of the user's current selection."""
+    require(isinstance(locked, dict) and locked.keys() == LOCK_FIELDS, "invalid lock fields")
     require(
         locked["source"] == SOURCE
+        and type(locked["schema_version"]) is int
         and locked["schema_version"] == 1
         and locked["build_rule"] == RULE
         and locked["tool_contract"] == "1",
         "unsupported source or contract",
     )
-    require(re.fullmatch("[a-f0-9]{40}", locked["commit"]), "invalid commit")
+    ref = locked["commit"]
     require(
-        locked["manifest_sha256"] == digest(data)
-        and ids == [r["skill_id"] for r in locked["packages"]],
+        isinstance(ref, str) and re.fullmatch("[a-f0-9]{40}", ref) and ref != "0" * 40,
+        "invalid commit",
+    )
+    validate_digest(locked["manifest_sha256"])
+    validate_digest(locked["catalog_sha256"])
+    require(isinstance(locked["packages"], list), "invalid packages")
+    ids = []
+    for row in locked["packages"]:
+        require(isinstance(row, dict) and row.keys() == ROW_FIELDS, "invalid lock package fields")
+        sid = row["skill_id"]
+        validate_manifest(sid, {k: row[k] for k in MANIFEST_FIELDS})
+        summary, example = row["description"], row["example"]
+        require(
+            isinstance(summary, str)
+            and summary.strip()
+            and summary.isprintable()
+            and len(summary) <= 1024
+            and isinstance(example, str)
+            and example.strip(),
+            f"{sid}: invalid description/example",
+        )
+        validate_digest(row["artifact_sha256"])
+        validate_digest(row["installed_sha256"])
+        ids.append(sid)
+    require(ids == sorted(set(ids)), "duplicate or unsorted locked packages")
+    return ids
+
+
+def validate_lock(data, locked):
+    ids = validate_structure(locked)
+    require(
+        locked["manifest_sha256"] == digest(data) and ids == selection(data),
         "manifest drift: review and lock --ref <commit>",
     )
-    for sha in [
-        locked["catalog_sha256"],
-        *(r[key] for r in locked["packages"] for key in ("installed_sha256", "artifact_sha256")),
-    ]:
-        require(re.fullmatch("[a-f0-9]{64}", sha), "invalid digest")
+
+
+def verify_source(data, locked, ref):
+    """Rebuild from a separately supplied pin without reading or populating the cache."""
+    validate_lock(data, locked)
+    require(ref == locked["commit"], "lock differs from expected source commit")
+    rebuilt = make_lock(data, ref, *read_source(ref))
+    require(encode(rebuilt) == encode(locked), "lock differs from fixed source")
 
 
 def resolve(data, locked, offline):
@@ -176,7 +246,7 @@ def resolve(data, locked, offline):
         require(digest(encode(rows)) == locked["catalog_sha256"], "cache catalog digest mismatch")
         if packages:
             require(
-                catalog(packages) == [r for r in rows if r["skill_id"] in paths],
+                encode(catalog(packages)) == encode([r for r in rows if r["skill_id"] in paths]),
                 "cached package digest mismatch: rerun sync --frozen",
             )
     else:

@@ -1,7 +1,10 @@
 """同一次公开运行只记录一个开始和一个最终结果。"""
 
 import asyncio
+import hmac
+import json
 import logging
+import secrets
 from collections import Counter
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -38,9 +41,29 @@ def milliseconds(seconds: float | None) -> float | None:
     return round(seconds * 1000, 2) if seconds is not None else None
 
 
+@dataclass(frozen=True, slots=True)
+class ToolAttempt:
+    started: float
+    tool_call_id: str | None
+    attempt_id: str
+    args_sha256: str | None
+
+
+def _json_value(value):
+    # JSON 编码器会把非字符串键转换成字符串。拒绝此类歧义，也不对任意对象调用 str。
+    if type(value) is dict:
+        return all(type(k) is str and _json_value(v) for k, v in value.items())
+    if type(value) is list:
+        return all(_json_value(v) for v in value)
+    return value is None or type(value) in (bool, int, float, str)
+
+
 @dataclass
 class RunStats:
     identity: dict
+    _tool_key: bytes = field(
+        default_factory=lambda: secrets.token_bytes(32), init=False, repr=False
+    )
     budget: Budget | None = field(default_factory=current_budget)
     pages: dict = field(default_factory=dict, repr=False)
     tool_workers: set[asyncio.Task] = field(default_factory=set)
@@ -160,9 +183,38 @@ class RunStats:
             for child in getattr(response, attr, None) or ():
                 self.collect(child)
 
+    def tool_call_key(self, component, name, value) -> str | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        raw = json.dumps([component, name, value], separators=(",", ":")).encode()
+        return hmac.digest(self._tool_key, b"call\0" + raw, "sha256")[:16].hex()
+
+    def start_tool(self, call_key, arguments) -> ToolAttempt:
+        started = perf_counter()
+        self.tool_calls += 1
+        fingerprint = None
+        try:
+            if type(arguments) is dict and _json_value(arguments):
+                raw = json.dumps(
+                    arguments, sort_keys=True, separators=(",", ":"), allow_nan=False
+                ).encode()
+                fingerprint = hmac.digest(self._tool_key, b"args\0" + raw, "sha256").hex()
+        except (TypeError, ValueError, RecursionError, OverflowError):
+            # 不可规范化的参数缺证，不能改变执行结果或重试。
+            pass
+        return ToolAttempt(started, call_key, uuid4().hex, fingerprint)
+
     def tool(
-        self, component_id: str | None, name: str | None, outcome: str, started: float
+        self,
+        component_id: str | None,
+        name: str | None,
+        outcome: str,
+        started: float | ToolAttempt,
+        *,
+        completed: bool = False,
     ) -> None:
+        attempt = started if isinstance(started, ToolAttempt) else None
+        start_time = attempt.started if attempt else started
         self.tool_errors += int(outcome == "error")
         record_detail(
             "tool.finished",
@@ -170,8 +222,13 @@ class RunStats:
                 self.identity,
                 component_id=component_id,
                 tool_name=name,
+                tool_call_id=attempt.tool_call_id if attempt else None,
+                attempt_id=attempt.attempt_id if attempt else None,
+                args_sha256=attempt.args_sha256 if attempt else None,
+                # 本机采集号仅标识已收到的 SDK 完成事件。取消和异常清理没有回执。
+                receipt_id=uuid4().hex if completed and attempt else None,
                 outcome=outcome,
-                duration_ms=milliseconds(perf_counter() - started),
+                duration_ms=milliseconds(perf_counter() - start_time),
             ),
         )
 

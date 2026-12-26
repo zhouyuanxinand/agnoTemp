@@ -182,7 +182,9 @@ python -m skillhub update runtime/task-context --ref 0eecbcb8b0d88c5043be22d85df
 python -m tests.scaffold.skillhub_e2e
 ```
 
-同步校验来源、完整包、目录索引和宿主契约。离线用 `sync --frozen --offline`，缺包时恢复同级本地源并重新冻结同步。检查安装用 `check`，它核对锁、投影文件、快照及可用接口。入口实际效果另用自检验证。缓存、暂存区和事务日志位于本机 `.skillhub/`，中断后保留该目录，在下一次命令自动恢复。每个目录独立原子切换，多目录靠日志回退，升级期间暂停读取并在完成检查后重启消费者。并发写入会被拒绝。
+同步校验来源、完整包、目录索引和宿主契约。离线用 `sync --frozen --offline`，缺包时恢复同级本地源并重新冻结同步。`check` 只做本地诊断，输出 `local-only source=unverified`，核对完整锁结构、清单、投影文件、快照及可用接口。版本须为三段十进制数字，各段除零本身外不带前导零。本地自洽仍可能与来源不符。固定源验收请用 `python -m skillhub check --ref <独立评审的技能仓完整提交>`，从同级 Git 对象重建整份锁并核对安装，成功输出 `source=fixed-ref verified`。不要从待验锁中提取验收值。该检查不写锁或缓存，缺源即失败。入口实际效果另用自检验证。缓存、暂存区和事务日志位于本机 `.skillhub/`，中断后保留该目录，在下一次命令自动恢复。每个目录独立原子切换，多目录靠日志回退，升级期间暂停读取并在完成检查后重启消费者。并发写入会被拒绝。
+
+列表中的 `desired`（兼容字段 `selected`）来自当前清单，`locked` 和 `locked_version` 来自锁。`installed` 仅在磁盘投影与受管快照相符时为 true，缺失为 false，冲突或无法核对为 null。`drift` 表示该项意向、锁与磁盘不一致，另看项目级 `manifest_drift`、`snapshot_drift`。缺锁时用 `list --ref <完整提交>`，锁及相关漂移字段为 null。`version` 只指 `catalog_ref` 对应的目录版本，显式指定来源不会切换安装。新增意向不在该目录时仍列出 ID 并标记 `in_catalog=false`，版本为 null。
 
 维护者按 `list` 的用途、排除场景、负责人、示例及工具要求选包。编辑 `skills.yaml`（采用 JSON 兼容的 YAML 子集），执行 `python -m skillhub lock --ref <完整提交>`，审核输出。单项升级先用 `python -m skillhub update runtime/task-context --ref <完整提交> --dry-run`，复核后去掉预览参数，只生成候选锁。连带变化须另加 `--include-related`。删除选项后重新锁定。再同步、检查并提交清单、锁、快照及受管副本，来源和锁变更需非作者复核。保留三项开发规范技能，避免手改副本。发生冲突先备份并核对归属，工具不会接管同名手写目录。
 

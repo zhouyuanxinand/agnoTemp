@@ -77,7 +77,7 @@ python -m tests.quality.paired --ref 0b0c42796f224cdbb8f69af5fda54a3606df3311
 python -m tests.quality.paired --ref 9ff105dfb396101219de766ef322d81c3ff5977c
 ```
 
-[配对脚本](quality/paired.py)在临时副本复核原锁、旧宿主逐包拒绝、逐包单装及六包组合。写锁前先从指定提交的 Git 文件独立读取各自版本并计算完整包摘要，核对安装快照、投影和正文。0b0c427 中生效和回退指引为 1.0.2，回放指引为 1.0.1。9ff105d 仅将生效指引升至 1.0.3。单装生效组还要核对显式读取的提交、版本及正文摘要。缺包、错版、包摘要不符或正文漂移均应拒绝。同名自检都要实际执行。24 条选用样例由人工转写为合成条件，宿主计算判定后再核对答案和步骤。重试次数是题设数据。9 条拒选只核对清单，实际自动选择仍须另开助手会话验证。脚本不执行来源仓代码。参考阿里云 Agent Handbook 的 [Q46](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q46-skill-evidence.md)、[Q41](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q41-replay.md) 和 [Q50](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q50-rollback-state.md)。
+[配对脚本](quality/paired.py)在临时副本复核原锁、旧宿主逐包拒绝、逐包单装及六包组合。写锁前先从指定提交的 Git 文件独立读取各自版本并计算完整包摘要，核对安装快照、投影和正文。0b0c427 中生效和回退指引为 1.0.2，回放指引为 1.0.1。9ff105d 仅将生效指引升至 1.0.3。单装生效组还要核对显式读取的提交、版本及正文摘要。缺包、错版、包摘要不符或正文漂移均应拒绝。同名自检都要实际执行。24 条选用样例由人工转写为合成条件，宿主计算判定后再核对答案和步骤。重试次数是题设数据。9 条拒选计入样例库存，33 条输入另做离线标签对照。实际自动选择、首动作前正文和执行仍须另开助手会话验证。脚本不执行来源仓代码。参考阿里云 Agent Handbook 的 [Q46](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q46-skill-evidence.md)、[Q41](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q41-replay.md) 和 [Q50](https://github.com/aliyun/ai-agent-handbook/blob/d7ba32eaa08dd084920e7c14bc7b1394a6288b18/problems/q50-rollback-state.md)。
 
 ## 离线评测
 

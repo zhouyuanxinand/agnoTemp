@@ -16,6 +16,7 @@ from agno.db.sqlite import SqliteDb
 from agno.knowledge.knowledge import Knowledge
 from agno.metrics import MessageMetrics
 from agno.models.response import ModelResponse
+from agno.tools.function import Function, FunctionCall
 from agno.workflow import Step, StepInput, StepOutput
 from opentelemetry.sdk.trace.id_generator import RandomIdGenerator
 from opentelemetry.trace import NonRecordingSpan, SpanContext, get_tracer_provider, use_span
@@ -25,6 +26,14 @@ from app import registry
 from app.application import create_app
 from app.core import trace_report
 from app.core.config import APP_DIR, load_settings
+from app.core.observability import (
+    RequestContext,
+    configure_agno_logging,
+    public_fields,
+    request_context,
+)
+from app.harness.execution import RunStats
+from app.models.local import LocalModel
 
 
 @pytest.fixture
@@ -306,6 +315,13 @@ async def test_delegated_tool_metrics_and_owner(
             ("reader_a", "lookup", "success"),
             ("reader_b", "lookup", "error"),
         ]
+    keys = ("tool_call_id", "attempt_id", "receipt_id", "args_sha256")
+    logs = service_logs("tool.finished")
+    traced = [s for s in spans if s["name"] == "tool.finished"]
+    for key in keys:
+        assert sorted(r[key] for r in logs) == sorted(r[key] for r in traced)
+    for key in keys[:3]:
+        assert len({r[key] for r in logs}) == 3
     assert "private-" not in caplog.text + json.dumps(spans) + response.text
     assert b"private-" not in settings.trace_file.read_bytes()
 
@@ -569,3 +585,113 @@ def test_report_cli_is_read_only_without_traces(options, monkeypatch, capsys):
         with pytest.raises(SystemExit) as exc:
             trace_report.main(args)
         assert exc.value.code == 2
+
+
+def test_receipt_fields_are_strict():
+    for key in ("tool_call_id", "attempt_id", "receipt_id", "args_sha256"):
+        size = 64 if key == "args_sha256" else 32
+        valid = "a" * size
+        assert public_fields({key: valid}) == {key: valid}
+        for invalid in (
+            None,
+            True,
+            1,
+            [],
+            "value",
+            valid[:-1],
+            valid + "a",
+            "A" * size,
+            valid + "\n",
+        ):
+            assert public_fields({key: invalid}) == {}
+        context = RequestContext(
+            "id", "test", "local", "json", bearer_digest=sha256(valid.encode()).digest()
+        )
+        token = request_context.set(context)
+        try:
+            assert public_fields({key: valid}) == {}
+        finally:
+            request_context.reset(token)
+    for key in ("call", "call_id", "session_id", "tool_args", "result", "unknown"):
+        assert public_fields({key: "a" * 32}) == {}
+
+
+async def test_tool_receipts_follow_overlapping_attempts(service_logs, caplog):
+    configure_agno_logging()
+    caplog.set_level(logging.DEBUG, logger="agent_service")
+    model = LocalModel(id="local", name="offline")
+    entered, release = asyncio.Event(), asyncio.Event()
+    visits = []
+
+    async def lookup(value: str, page: int):
+        visits.append(page)
+        if page == 1 and visits.count(1) == 1:
+            entered.set()
+            await release.wait()
+            raise ValueError("private-failure")
+        return "private-output"
+
+    async def batch(*entries):
+        calls = [
+            FunctionCall(function=Function.from_callable(lookup), call_id=key, arguments=args)
+            for key, args in entries
+        ]
+        return [event async for event in model.arun_function_calls(calls, [])]
+
+    stats = RunStats({"run_id": "a" * 32})
+    first = {"value": "private-input", "page": 1}
+    retry = {"page": 1, "value": "private-input"}
+    async with asyncio.timeout(5):
+        with stats.capture():
+            late = asyncio.create_task(batch(("private-call", first)))
+            await entered.wait()
+            try:
+                await batch(("private-call", retry), ("other", dict(first, page=2)))
+            finally:
+                release.set()
+                await late
+    assert visits == [1, 1, 2]
+    assert (stats.tool_calls, stats.tool_errors) == (3, 1)
+    rows = service_logs("tool.finished")
+    early, other, delayed = rows
+    assert [r["outcome"] for r in rows] == ["success", "success", "error"]
+    assert len({r["attempt_id"] for r in rows}) == len({r["receipt_id"] for r in rows}) == 3
+    assert early["tool_call_id"] == delayed["tool_call_id"] != other["tool_call_id"]
+    assert early["args_sha256"] == delayed["args_sha256"] != other["args_sha256"]
+    assert len(early["args_sha256"]) == 64
+    with RunStats({"run_id": "b" * 32}).capture():
+        await batch(("private-call", first))
+    last = service_logs("tool.finished")[-1]
+    assert last["tool_call_id"] != early["tool_call_id"]
+    assert last["args_sha256"] != early["args_sha256"]
+    assert "private-" not in caplog.text
+
+
+async def test_tool_stream_failure_and_incomplete_attempt(service_logs, caplog):
+    configure_agno_logging()
+    caplog.set_level(logging.DEBUG, logger="agent_service")
+    stats = RunStats({"run_id": "c" * 32})
+    model = LocalModel(id="local", name="offline")
+
+    async def stream():
+        yield "private-part"
+        raise ValueError("private-end")
+
+    def invoke():
+        call = FunctionCall(function=Function.from_callable(stream), call_id=None, arguments={})
+        return model.arun_function_calls([call], [])
+
+    with stats.capture():
+        async for _ in invoke():
+            pass
+        source = invoke()
+        await anext(source)
+        await source.aclose()
+    error, closed = service_logs("tool.finished")
+    assert error["outcome"] == "error" and error["receipt_id"]
+    assert closed["outcome"] == "cancelled" and "receipt_id" not in closed
+    assert error["attempt_id"] != closed["attempt_id"]
+    assert "tool_call_id" not in error and "tool_call_id" not in closed
+    assert "private-" not in caplog.text
+    for value in (None, {"unsupported": object()}, {"nested": {1: "a"}}, {"nan": float("nan")}):
+        assert stats.start_tool(None, value).args_sha256 is None

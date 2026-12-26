@@ -27,7 +27,7 @@ _LOG_FIELDS = frozenset(
     "environment provider port entry_count entry_id entry_kind protocol run_id gateway_id method route status "
     "outcome duration_ms input_tokens output_tokens budget_ms error_code error_type source "
     "component_id model_id model_calls metered_calls cache_read_tokens reasoning_tokens "
-    "ttft_ms tool_name tool_calls tool_errors "
+    "ttft_ms tool_name tool_calls tool_errors tool_call_id attempt_id receipt_id args_sha256 "
     "step_id step_name workflow_steps step_errors trace_enabled trace_sample_rate".split()
 )
 RUN_ID = re.compile(r"[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
@@ -133,6 +133,13 @@ def public_fields(fields: dict) -> dict:
     for key, value in fields.items():
         if key not in _LOG_FIELDS:
             continue
+        if key in {"tool_call_id", "attempt_id", "receipt_id", "args_sha256"}:
+            pattern = r"[a-f0-9]{64}" if key == "args_sha256" else r"[a-f0-9]{32}"
+            if not isinstance(value, str) or not re.fullmatch(pattern, value):
+                continue
+            context = request_context.get()
+            if context and context.bearer_digest == sha256(value.encode()).digest():
+                continue
         if key == "gateway_id" and not (
             isinstance(value, str) and re.fullmatch(r"[a-f0-9]{32}", value)
         ):
