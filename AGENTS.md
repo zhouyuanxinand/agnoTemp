@@ -54,9 +54,9 @@
 - 按[最终交付验收](tests/README.md#最终交付验收)独立检查下载原件、目标系统状态或可见结果。跨端检查放在 `tests/integration/`。接口成功或迁移一致不能替代使用方验证，必验项失败或未验证时禁止宣称交付通过。
 - 自定义接口使用同源固定路径，避开[保留路径](README.md#agent-id)，同步[开发代理](frontend/README.md#自定义接口代理)。核对原生表单，并分别经 Vite 和部署页面验证 HTTP JSON 与对应流式协议。
 - 调整配置时核对[三种启动方式](README.md#启动方式与配置来源)。并行验收按[独立服务步骤](documents/Agent开发操作手册.md#5-开发和测试)分别指定后端、Vite、代理目标、Compose 项目名与宿主端口，验证容器正常退出后再移除。
-- 禁止提交真实 `.env`、`*.openai.local.yml`、密钥、令牌、业务原文、模型响应日志、依赖目录、构建产物和镜像归档。只提交空密钥示例。提交前检查 `git diff --cached --check` 和 `git diff --cached --stat`。
+- 禁止提交真实 `.env`、`*.openai.local.yml`、密钥、令牌、业务原文、模型响应日志、依赖目录、构建产物和镜像归档。只提交空密钥示例。提交前检查 `git diff --cached --check` 和 `git diff --cached --stat`。 本地日志、追踪库和数据库旁文件即使已从工作区删除，也不得出现在待推送的任何新提交中。按[Git 检查说明](tests/README.md)启用钩子，执行 `uv run python scripts/check_artifacts.py` 核对索引。发现私有文件时停止发布，只列路径，保留本机原件。
 - 模型提供方变更需同步后端配置与模型适配、生产启动探测、前端健康契约及调试台显示。平台自动验收仅使用免令牌的 `local` 实例。云模型实测按[操作手册](documents/Agent开发操作手册.md#接入-openai-兼容接口)独立进行。
-- 本机参考资料和个人工具配置不进入 Git、开发包或独立服务。`.codex/` 与 `.githooks/` 仅共享 `.codex/hooks.json` 和 `.githooks/pre-commit`。开发包从已验证的 Git 提交导出。
+- 本机参考资料和个人工具配置不进入 Git、开发包或独立服务。`.codex/` 与 `.githooks/` 仅共享 `.codex/hooks.json`、`.githooks/pre-commit` 和 `.githooks/pre-push`。开发包从已验证的 Git 提交导出。
 - 新增开发技能时同步[使用说明](README.md#开发助手技能)和本文件的任务指引。只提交技能源文件，压缩包留在本机。
 - 在根目录 README 的[项目文件树](README.md#项目文件树)中只列主要目录和入口。调整项目结构时，同步更新该小节和受影响的前后端分包说明，核对 Docker 白名单及 `scripts/new_service.py` 的复制清单。新文件有明确职责，避免空目录占位。
 - 独立服务名从生成命令的短名派生。修改 README 时保留 `service-source:start` 和 `service-source:end` 两个注释，生成器会替换中间的源码获取说明。正式维护前按[独立服务初始化](documents/Agent开发操作手册.md#独立服务初始化)将完整副本迁出原工作区。变更包名、AgentOS ID 或构建脚本时，核对两端锁文件、镜像标签、归档名和交付命令，验证副本能再次生成服务。按[新业务开发清单](documents/Agent开发操作手册.md#新业务-agent-开发检查清单)核对资源与业务 ID。

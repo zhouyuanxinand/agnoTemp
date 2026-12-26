@@ -263,7 +263,52 @@ kbd { border: 1px solid var(--line); padding: 2px 5px; border-radius: 5px; backg
 .trace-node { min-width: 0; padding: 14px; border-radius: 10px; background: #f8fafb; font-size: 13px; overflow-wrap: anywhere; }
 .trace-node h3 { margin: 0; overflow-wrap: anywhere; font-size: 14px; }
 
+.diagnostic-tabs.ant-segmented { max-width: 100%; margin-bottom: 20px; overflow-x: auto; }
+.trace-toolbar .log-date { width: 168px; }
+.diagnostic-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.panel.evidence {
+  min-height: 0;
+  padding: clamp(14px, 2vw, 24px);
+  gap: 14px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.evidence h2 { font-size: 16px; font-weight: 600; margin: 0; }
+.evidence p { margin: 0; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(126px, 1fr)); gap: 14px; margin: 0; }
+.metrics dt, .log-heading time, .run-line time { color: var(--muted); }
+.metrics dd { margin: 4px 0 0; color: var(--teal); font-size: 20px; font-weight: 600; }
+.evidence-table { overflow: auto; max-height: 292px; }
+.evidence-table .trace-table th { position: sticky; top: 0; background: white; }
+.evidence-table .trace-table tr { white-space: nowrap; cursor: auto; }
+.volume { display: inline-block; height: 8px; background: #35a592; border-radius: 2px; margin-right: 6px; }
+.log-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.log-heading .ant-btn-link { height: auto; white-space: normal; word-break: break-all; padding-inline: 0; }
+.log-record { display: grid; min-width: 0; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+.log-record .log-heading code { overflow-wrap: anywhere; min-width: 0; }
+.evidence summary { color: var(--teal); cursor: pointer; }
+.evidence pre {
+  padding: 14px; margin: 10px 0 0; border-radius: 8px; background: #f3f7f7;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto;
+  font: 12px/1.65 var(--mono);
+}
+.run-line {
+  display: grid; grid-template-columns: 150px 1fr 2fr auto; align-items: center; gap: 8px;
+  padding: 12px 8px; border: 0; border-top: 1px solid var(--line); background: transparent;
+  font: inherit; text-align: left; color: inherit; cursor: pointer; overflow-wrap: anywhere;
+}
+.run-line code { color: var(--teal); font-family: var(--mono); }
+.run-line:hover { background: #eef6f4; }
+.timing { display: grid; grid-template-columns: 1fr 2fr 84px; gap: 8px; align-items: center; }
+.timing > span:last-child { text-align: right; }
+.track { height: 12px; background: #ecf1f1; overflow: hidden; border-radius: 3px; position: relative; }
+.track i { position: absolute; inset-block: 0; background: var(--teal); border-radius: 3px; }
+
 @media (max-width: 960px) {
+  .run-line { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .timing { grid-template-columns: 1fr auto; }
+  .timing .log-heading { grid-column: 1 / -1; }
   .frame { width: calc(100% - 48px); }
   .panels { gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .trace-grid, .trace-body { grid-template-columns: minmax(0, 1fr); }
@@ -297,6 +342,8 @@ kbd { border: 1px solid var(--line); padding: 2px 5px; border-radius: 5px; backg
   .output-body { min-height: 260px; }
 }
 @media (max-width: 560px) {
+  .run-line { grid-template-columns: minmax(0, 1fr); }
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   /* 带视图切换的顶栏在较窄的屏幕上分成多行排列。 */
   .nav-views { flex-wrap: wrap; row-gap: 8px; padding-block: 10px; }
   .nav-views .connection { flex-wrap: wrap; row-gap: 8px; }

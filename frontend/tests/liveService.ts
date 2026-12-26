@@ -69,5 +69,8 @@ export async function localService(port: string | undefined) {
     expect(paths[endpoints.stream]).toHaveProperty('post')
   }
   expect(capabilities.traceViewer).toBe(Object.hasOwn(paths, '/traces'))
-  return { base, entries, traceViewer: capabilities.traceViewer }
+  expect(Boolean(capabilities.traceOverview)).toBe(Object.hasOwn(paths, '/api/v1/traces/overview'))
+  expect(Boolean(capabilities.traceOverview)).toBe(Object.hasOwn(paths, '/api/v1/traces/timeline'))
+  expect(Boolean(capabilities.logViewer)).toBe(Object.hasOwn(paths, '/api/v1/traces/logs'))
+  return { base, entries, ...capabilities }
 }

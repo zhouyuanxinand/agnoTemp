@@ -224,7 +224,7 @@ class DeploymentFailureTest(unittest.TestCase):
 
 class DeliveryTest(HandbookFiles):
     @contextmanager
-    def backend(self, root: Path, *, tracing=False):
+    def backend(self, root: Path, *, tracing=False, viewer=""):
         self.assertTrue(authorize(scan(root), "启动本机联调副本"))
         port = free_port()
         log = root / "backend/logs/service.log"
@@ -237,7 +237,11 @@ class DeliveryTest(HandbookFiles):
             AGENT_HOST="127.0.0.1",
             AGENT_PORT=str(port),
             AGENT_LOG_LEVEL="INFO",
+            AGENT_LOG_ROOT=str(log.parent / "app"),
             AGENT_TRACE_ENABLED=str(tracing).lower(),
+            AGENT_LOG_VIEWER_ENABLED=str(bool(viewer)).lower(),
+            AGENT_TRACE_OVERVIEW_ENABLED=str(bool(viewer)).lower(),
+            AGENT_TRACE_API_KEY=viewer,
             AGENT_TRACE_SAMPLE_RATE="1",
         ):
             self.assertEqual([row["port"] for row in events(log, "service.listening")], [port])
@@ -261,7 +265,7 @@ class DeliveryTest(HandbookFiles):
         with self.backend(root) as (port, _):
             self.verify(ROOT, port, "platform", *options)
 
-    def check_trace(self, root: Path, port: int, log: Path):
+    def check_trace(self, root: Path, port: int, log: Path, batch: dict):
         request, entries, _ = local_service(port)
         dataset = root / "tests/evals/first_line.jsonl"
         case = json.loads(dataset.read_text(encoding="utf-8").splitlines()[0])
@@ -322,6 +326,13 @@ class DeliveryTest(HandbookFiles):
         [model] = [row for row in entry["stages"] if row["name"] == "model.finished"]
         self.assertEqual(model["calls"], entry["model_calls"])
         self.assertIsNone(model["input_tokens"])
+        ids = [row["correlation_id"] for row in batch["cases"]]
+        self.assertTrue(all(ids))
+        cohort = trace_report("--overview", "--correlations", *ids)
+        self.assertEqual(cohort["runs"], batch["passed"])
+        self.assertEqual(cohort["matched"], len(ids))
+        self.assertNotIn(correlation, {run["correlation_id"] for run in cohort["items"]})
+        self.assertIsNone(cohort["totals"]["input_tokens"])
         print("通过 · 响应头、运行日志、运行列表、本机追踪和阶段汇总一致", flush=True)
 
     def check_gateway(self, port: int):
@@ -358,6 +369,8 @@ class DeliveryTest(HandbookFiles):
             "AGENT_REVISION": "handbook-build",
             "AGENT_CONFIG_REVISION": "handbook-config",
             "AGENT_TRACE_ENABLED": "true",
+            "AGENT_TRACE_OVERVIEW_ENABLED": "true",
+            "AGENT_LOG_VIEWER_ENABLED": "true",
             "AGENT_CONTENT_TRACE_ENABLED": "true",
             "AGENT_TRACE_SAMPLE_RATE": "1",
             "AGENT_TRACE_API_KEY": trace_key,
@@ -369,8 +382,16 @@ class DeliveryTest(HandbookFiles):
             # 容器附加追踪编排，把追踪库保留到本机，验收时才能用查询命令核对。
             return subprocess.run(
                 [
-                    "docker", "compose", "-p", project,
-                    "-f", "compose.yaml", "-f", "deploy/compose.tracing.yaml", "-f", "-",
+                    "docker",
+                    "compose",
+                    "-p",
+                    project,
+                    "-f",
+                    "compose.yaml",
+                    "-f",
+                    "deploy/compose.tracing.yaml",
+                    "-f",
+                    "-",
                     *args,
                 ],
                 cwd=root,
@@ -414,6 +435,20 @@ class DeliveryTest(HandbookFiles):
             compose("stop")
             output = compose("logs", "--no-color", "--no-log-prefix", "agent", capture=True)
             rows = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+            logs = list((root / "backend/logs/app").glob("*/*.log"))
+            self.assertTrue(logs, "应用日志没有持久化到宿主目录")
+            for path in logs:
+                self.assertRegex(path.name, r"^\d{4}-\d{2}-\d{2}-\d+\.log$")
+                self.assertLessEqual(path.stat().st_size, 20 * 1024 * 1024)
+                self.assertNotIn(trace_key.encode(), path.read_bytes())
+            stored = [item for path in logs for item in events(path, "http.request.completed")]
+            self.assertTrue(
+                any(
+                    r["correlation_id"] == correlation and r["gateway_id"] == gateway
+                    for r in stored
+                )
+            )
+            self.assertTrue(all(r["task_id"] and r["correlation_id"] for r in stored))
             for name in ("service.listening", "service.ready", "run.finished"):
                 event = next(row for row in rows if row["event"] == name)
                 self.assertEqual(event["revision"], environment["AGENT_REVISION"])
@@ -444,7 +479,8 @@ class DeliveryTest(HandbookFiles):
 
     def test_handbook_deployment(self):
         root = self.build_handbook()
-        with self.backend(root, tracing=True) as (port, log):
+        viewer = uuid4().hex
+        with self.backend(root, tracing=True, viewer=viewer) as (port, log):
             proxy = free_port()
             with running(
                 ["node", "node_modules/vite/bin/vite.js", "--strictPort"],
@@ -456,9 +492,26 @@ class DeliveryTest(HandbookFiles):
             ):
                 self.verify(root, proxy, "platform")
                 self.verify(root, port, "eval", "first_line")
-                self.verify(
-                    root, port, "eval", "first_line", "--concurrency", "2", "--run-timeout", "45"
+                batch = json.loads(
+                    subprocess.check_output(
+                        [
+                            *PYTHON,
+                            "tests",
+                            "eval",
+                            "first_line",
+                            "--concurrency",
+                            "2",
+                            "--run-timeout",
+                            "45",
+                            "--port",
+                            str(port),
+                            "--report-json",
+                        ],
+                        cwd=root,
+                        env=local_env(),
+                        timeout=300,
+                    )
                 )
-                self.check_trace(root, proxy, log)
+                self.check_trace(root, proxy, log, batch)
                 self.verify(root, proxy, "migration", "--record", *MIGRATION_BASELINE)
         self.check_deployment(root)

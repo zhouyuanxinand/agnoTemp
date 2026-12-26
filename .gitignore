@@ -59,6 +59,7 @@
 !/.codex/hooks.json
 **/.githooks/*
 !/.githooks/pre-commit
+!/.githooks/pre-push
 
 # Python and tools
 .venv/
@@ -93,7 +94,8 @@ coverage.xml
 *.db
 *.db-*
 *.sqlite*
-*.log
+*.[lL][oO][gG]
+*.[lL][oO][gG].*
 /logs/
 /backend/logs/
 /frontend/logs/

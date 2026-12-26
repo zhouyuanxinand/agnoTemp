@@ -81,6 +81,8 @@ git ls-files -- ".agents/skills/*/SKILL.md"
 2. 准备 Git 2.36 及以上、uv 0.11 及以上、Python 3.13、Node.js 22.22.2 及以上的 22.x 或 24.15.0 及以上的 24.x 和 pnpm（用 `corepack enable pnpm` 启用）。缺少 Python 时用 `uv python install 3.13`。首次查询 pnpm 版本和安装依赖需要网络或已有缓存。若版本不一致或出现 `EPERM`，按[pnpm 版本检查](../frontend/README.md#pnpm-版本检查)处理。容器验收还需要 Docker Linux 引擎和 Compose 2.24.0 及以上。
 3. 在可写的开发终端按[启用保护](../tests/README.md#新克隆启用保护)审阅并启用本地钩子，再从项目根目录执行以下命令。确认工作区干净，保留他人的改动。已在独立功能分支时跳过建分支。
 
+   `.githooks/pre-commit` 会拦截强制暂存的本机文件，`.githooks/pre-push` 会核对待推送历史。新克隆需自行启用两者。每次提交前运行 `uv run python scripts/check_artifacts.py` 核对索引。发现日志、数据库或私有配置时停止发布，只处理对应路径，保留本机原件。
+
 ```sh
 git status --short --branch
 git switch -c feature/first-line
@@ -778,6 +780,10 @@ uv run python -m tests eval first_line --port 7777 --concurrency 2 --run-timeout
 
 对比批次时长、通过用例中位数与有效吞吐量。后者只计通过的任务，耗时覆盖整批。若并发评测中断，逐条查看已发请求的结果。用未确认项的 `correlation_id` 查服务日志和实际交付状态，避免整批重跑。相关限制见[离线评测](../tests/README.md#离线评测)。
 
+**将排障结果变成回归用例。** 从日志与时间轴提取触发条件，在 `tests/evals/first_line.jsonl` 设计新的合成输入。根据验收要求独立编写 `expected`。不复制真实请求、模型输出或用户标识，也不直接重放线上请求。
+
+从根目录执行 `uv run python -m tests eval first_line --port 7777 --report-json`。记录各条 `correlation_id`，等追踪批次写入后，在 `backend/` 执行 `uv run --locked python -m app.core.trace_report --profile dev --overview --correlations req-a req-b`，将示意 ID 替换为本次报告中的非空值。保持 `dataset_sha256`、并发上限、运行时限和验收范围一致，再比较不同版本的通过数、延迟和已计量 Token。只有 `matched` 与请求数一致且 `has_more=false` 时才覆盖了本批所有标识。样本不全时说明缺口，不推算用量。
+
 ## 交付验收与基准对比
 
 **先确认用户在哪里使用结果。** 首行提取的接口调用方需要正确的 JSON，调试台用户还需要看到原有的连续空格。按[容器部署](#容器部署)运行 `platform --check-page`，核对两种调用的可见内容和“提交至预览核验”耗时。浏览器读数包含页面操作，不和接口读数相加。
@@ -887,6 +893,13 @@ docker compose -p agent-cloud-check -f compose.yaml -f deploy/compose.openai.yam
 
 本机慢任务可在仓库根执行 `uv run python -m tests platform --port 5173 --run-timeout 45`。只验接口时将 `platform` 换为 `smoke`。等待值按秒设置，需覆盖预期耗时和心跳间隔。该参数只影响[验收等待](../tests/README.md#本机平台验收)，不修改服务端时限、代理或调试台配置。
 
+**从用户侧查原始日志。** 容器内打开 `/opt/logs/{appname}/`，Compose 对应宿主机 `backend/logs/app/{appname}/`。应用名见 `backend/pyproject.toml` 的 `project.name`。按 UTC 日期查找 `yyyy-MM-dd-0.log` 及后续编号，单片 20 MiB。单次请求沿用同一 `correlation_id`，并行任务用 `task_id` 区分。
+
+1. 复制 `backend/app/config/dev.env.example` 为本机 `dev.env`（已有文件时保留）。填入独立随机的 `AGENT_TRACE_API_KEY`，设置 `AGENT_LOG_VIEWER_ENABLED=true`。需要时间轴时另设 `AGENT_TRACE_OVERVIEW_ENABLED=true`、`AGENT_TRACE_ENABLED=true` 和 `AGENT_TRACE_SAMPLE_RATE=1`。保持 `AGENT_CONTENT_TRACE_ENABLED=false`。
+2. 重启后端或重建容器并刷新调试台。提交一次合成请求。尚无入口时可访问 `/api/v1/catalog` 并从响应头复制 `X-Correlation-ID`。
+3. 在「追踪查看」输入独立查看令牌，按 UTC 日期和请求 ID 查询日志，展开「原始 JSON」。检查 HTTP 状态、`run.finished`、模型延迟和外部接口失败事件。空项目只有 HTTP 与生命周期等记录。已采样运行可从日志打开时间轴，也可从「运行概览」选取一条运行再查同一请求的日志。
+4. 排查结束后锁定页面。按需关闭两个查看开关、移除临时查看令牌并重启。查询与采集开关相互独立，关闭查看不会删除文件。
+
 开发和测试环境默认开启元数据追踪。生产环境按需在 `backend/app/config/prod.env` 设置 `AGENT_TRACE_ENABLED=true` 并重启。演练时可用合成输入运行一次，在[运行诊断](日志与可观测性规范.md#调试台运行诊断)复制查询命令，进入对应服务的 `backend/` 执行。排查已有运行时直接查询已有记录。手动查询时把 `check-01` 替换为本次关联 ID。
 
 ```sh
@@ -909,10 +922,10 @@ uv run --locked python -m app.core.trace_report --profile dev --list --sort slow
 
 1. 确认当前项目已注册入口。打开 `backend/app/config/dev.env`，文件不存在时从同目录的 `dev.env.example` 复制。只编辑本机文件。
 2. 设置 `AGENT_TRACE_ENABLED=true`、`AGENT_CONTENT_TRACE_ENABLED=true` 和 `AGENT_TRACE_SAMPLE_RATE=1`。为 `AGENT_TRACE_API_KEY` 单独生成一个随机令牌，至少使用 32 位可打印 ASCII 字符，避开空格。不要复用服务令牌或模型密钥。留空时只允许落库，不开放查询。
-3. 重启后端或重建容器并刷新调试台。检查 `service.ready` 的 `content_trace_enabled` 与 `trace_backend`。提交新的合成请求，展开「运行诊断」并选择「查看追踪」，输入查看令牌。核对请求 ID、输入输出、模型调用次数及步骤数。工具失败后恢复成功时，调用树仍保留错误。最终状态和总耗时对照 `run.finished`。旧的元数据不会补生成正文。
+3. 重启后端或重建容器并刷新调试台。检查 `service.ready` 的 `content_trace_enabled` 与 `trace_backend`。提交新的合成请求，展开「运行诊断」并选择「查看追踪」，输入查看令牌。同时开放其他视图时选择「内容追踪」。核对请求 ID、输入输出、模型调用次数及步骤数。工具失败后恢复成功时，调用树仍保留错误。最终状态和总耗时对照 `run.finished`。旧的元数据不会补生成正文。
 4. 查看完毕后点击「锁定追踪」。将 `AGENT_CONTENT_TRACE_ENABLED` 改回 `false` 并重启，即可停止保存新的正文，元数据仍可查询。已保存的 `backend/logs/traces/dev-content.db` 需按[保留期](日志与可观测性规范.md#容器与存储)另行管理。
 
-清单没有 `X-Trace-Viewer: bearer` 时，调试台只显示配置说明。查不到单条记录时先核对采样和请求 ID。若返回 503，查 `tracing.unavailable` 或 `tracing.query_failed`。出现 `tracing.export_failed` 时本批记录可能缺失。直接调用 Python 组件没有 HTTP 请求 ID，可在已开启查看的服务中按追踪 ID 查询[用量](日志与可观测性规范.md#内容级追踪)。
+清单没有 `X-Trace-Viewer: bearer` 时，调试台不开放正文查询，日志和概览仍按各自的开关提供。查不到单条记录时先核对采样和请求 ID。若返回 503，查 `tracing.unavailable` 或 `tracing.query_failed`。出现 `tracing.export_failed` 时本批记录可能缺失。直接调用 Python 组件没有 HTTP 请求 ID，可在已开启查看的服务中按追踪 ID 查询[用量](日志与可观测性规范.md#内容级追踪)。
 
 启动失败时查看 `service.start_failed` 的[错误码与排查方向](日志与可观测性规范.md#结果与错误)。收到 HTTP 500 时先用请求 ID 找 `http.request.failed`。如果输入映射在运行前失败，检查 `to_agent_input()`，此时没有 `run.finished` 或运行追踪。
 
@@ -1026,7 +1039,7 @@ docker compose -p agent-check up --build --wait --wait-timeout 100
 docker compose -p agent-check ps
 ```
 
-默认关闭内容追踪，验收终端不设置 `AGENT_TEST_TRACE_KEY`。如果已开放追踪查看，跳过下面这条命令，改用[带临时查看令牌的验收步骤](#开启追踪查看时的部署验收)。
+默认关闭日志、概览与内容查看，验收终端不设置 `AGENT_TEST_TRACE_KEY`。如果已开放追踪查看，跳过下面这条命令，改用[带临时查看令牌的验收步骤](#开启追踪查看时的部署验收)。
 
 ```sh
 uv run python -m tests platform --port 18777 --check-page
@@ -1036,7 +1049,7 @@ uv run python -m tests platform --port 18777 --check-page
 
 ### 开启追踪查看时的部署验收
 
-仅用于已注册入口、使用合成数据的本机服务。按[跟踪一次调用](#跟踪一次调用)在本机 `dev.env` 启用两项采集，设置 `AGENT_TRACE_SAMPLE_RATE=1` 和独立的临时 `AGENT_TRACE_API_KEY`。若在容器启动后修改配置，重新执行 `docker compose -p agent-check up --build --wait --wait-timeout 100`。确认清单响应含 `X-Trace-Viewer: bearer`。
+仅用于已注册入口、使用合成数据的本机服务。按[跟踪一次调用](#跟踪一次调用)在本机 `dev.env` 启用需要验收的日志、元数据或内容查看，使用独立的临时 `AGENT_TRACE_API_KEY`。涉及采样时设置 `AGENT_TRACE_SAMPLE_RATE=1`。若在容器启动后修改配置，重新执行 `docker compose -p agent-check up --build --wait --wait-timeout 100`。核对[清单响应头](日志与可观测性规范.md#追踪查看页)与预期一致。
 
 验收进程通过 `AGENT_TEST_TRACE_KEY` 读取同一个临时查看令牌。不要把该变量写入前端配置或提交到仓库。
 
@@ -1061,7 +1074,7 @@ try {
 )
 ```
 
-浏览器会对每个入口首条样例的 JSON 和流式请求分别按请求 ID 打开详情，展开核对输入与输出。若 `to_agent_input()` 改写了正文，在对应的页面样例中用 `traceInput` 写明实际进入组件的文本。验收结束后从本机配置移除临时令牌，按需要关闭内容采集。完整的[手册自动演练](../tests/README.md#手册完整演练)会自行生成一次性令牌。
+浏览器会对每个入口首条样例的 JSON 和流式请求分别按请求 ID 核对已开放的视图。日志核对原始 JSON 和最终结果，概览核对调用时间轴，内容追踪展开核对输入与输出。若 `to_agent_input()` 改写了正文，在对应的页面样例中用 `traceInput` 写明实际进入组件的文本。验收结束后从本机配置移除临时令牌，按需要关闭内容采集。完整的[手册自动演练](../tests/README.md#手册完整演练)会自行生成一次性令牌。
 
 ### 停止验收容器
 
@@ -1172,7 +1185,7 @@ test ! -e .git &&
   ls -a
 ```
 
-任一操作失败就停止。核对当前路径已在新位置，且包含 `.gitignore`、`.gitattributes`、`AGENTS.md`、`.agents/skills/`、`.codex/hooks.json`、`.githooks/pre-commit`、`.github/workflows/` 和三处测试目录。原项目中的生成副本只用于中转，后续只编辑迁出的源码。
+任一操作失败就停止。核对当前路径已在新位置，且包含 `.gitignore`、`.gitattributes`、`AGENTS.md`、`.agents/skills/`、`.codex/hooks.json`、`.githooks/pre-commit`、`.githooks/pre-push`、`.github/workflows/` 和三处测试目录。原项目中的生成副本只用于中转，后续只编辑迁出的源码。
 
 ### 3. 初始化独立仓库
 

@@ -3,6 +3,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -88,7 +89,7 @@ LOCAL_ONLY = (
     "documents/archive/drafts/outline.txt",
     ".codex/config.toml",
     ".codex/local/state.json",
-    ".githooks/pre-push",
+    ".githooks/post-commit",
     "services/agent-sample-service/backend/app/application.py",
     "services/agent-data-review-service/.github/workflows/boundaries.yml",
     "services/tmp-export/agent-data-review-service/README.md",
@@ -96,6 +97,9 @@ LOCAL_ONLY = (
     "build/output.bin",
     "dist/release.sha256",
     "logs/server.txt",
+    "backend/logs/app/agent-sample-service/2026-03-01-0.log",
+    "backend/app/resources/2026-03-01-1.log.json",
+    "frontend/public/events.LOG",
     "pids/server.pid",
     "output/result.json",
     "coverage/index.html",
@@ -366,6 +370,7 @@ class TemplateTest(unittest.TestCase):
                 *DEVELOPMENT_SKILLS,
                 ".codex/hooks.json",
                 ".githooks/pre-commit",
+                ".githooks/pre-push",
                 "backend/tests/.coveragerc",
                 "backend/app/config/dev.env.example",
                 "backend/app/config/test.env.example",
@@ -448,8 +453,14 @@ class TemplateTest(unittest.TestCase):
             excluded = root / "frontend/src/features/secrets/index.tsx"
             excluded.parent.mkdir(parents=True, exist_ok=True)
             excluded.write_bytes(b"")
-            # 先在临时索引登记两个合成文件，让归档排除规则独立于 .gitignore 接受验证。
-            protected = [p.relative_to(root).as_posix() for p in (private, excluded)]
+            # 先在临时索引登记合成文件，让归档排除规则独立于 .gitignore 接受验证。
+            logs = root / "backend/logs/app/agent-sample-service/2026-03-01-0.log"
+            logs.parent.mkdir(parents=True)
+            logs.write_bytes(b"{}\n")
+            store = root / "backend/logs/traces/dev.db-wal"
+            store.parent.mkdir()
+            store.touch()
+            protected = [p.relative_to(root).as_posix() for p in (private, excluded, logs, store)]
             git("add", "--", *protected)
             for name in protected:
                 self.assertIn(b"export-ignore: set", git("check-attr", "export-ignore", "--", name))
@@ -473,6 +484,90 @@ class TemplateTest(unittest.TestCase):
                 for name in (*RESOURCES, *TEST_DATA, *DEVELOPMENT_SKILLS):
                     with self.subTest(path=name):
                         self.assertEqual(archive.read(name), (root / name).read_bytes())
+
+    def test_private_artifacts_blocked_in_index_and_outgoing_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            for name in (".gitattributes", ".gitignore", "scripts/check_artifacts.py"):
+                shutil.copy(ROOT / name, root / name)
+
+            def git(*args):
+                return (
+                    subprocess.check_output(
+                        [
+                            "git",
+                            "-c",
+                            "user.name=Local",
+                            "-c",
+                            "user.email=local@example.invalid",
+                            "-c",
+                            "commit.gpgsign=false",
+                            *args,
+                        ],
+                        cwd=root,
+                        timeout=10,
+                    )
+                    .decode()
+                    .strip()
+                )
+
+            def check(*args, updates=""):
+                return subprocess.run(
+                    [sys.executable, "-X", "utf8", "scripts/check_artifacts.py", *args],
+                    cwd=root,
+                    input=updates,
+                    capture_output=True,
+                    encoding="utf-8",
+                    timeout=10,
+                )
+
+            git("init", "--quiet")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            # 新分支只上传目标仓库还没有的提交。历史上示例配置的位置可能已经变动。
+            template = "previous/app/config/dev.env.example"
+            example = root / template
+            example.parent.mkdir(parents=True)
+            example.write_bytes(b"AGENT_API_KEY=\n")
+            git("add", "-f", "--", template)
+            git("commit", "-qm", "published template")
+            git("rm", "-q", "--", template)
+            git("commit", "-qm", "moved template")
+            base = git("rev-parse", "HEAD")
+            git("update-ref", "refs/remotes/origin/main", base)
+            new_branch = f"HEAD {base} refs/heads/new {'0' * len(base)}\n"
+            self.assertEqual(check("--push", "origin", updates=new_branch).returncode, 0)
+            self.assertEqual(check("--push", "other", updates=new_branch).returncode, 1)
+            name = "backend/logs/app/starter/2026-03-01-0.log"
+            path = root / name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"synthetic-only")
+            git("add", "--force", "--", name)
+            for args in (("--staged",), ()):
+                denied = check(*args)
+                self.assertEqual(denied.returncode, 1, denied.stderr)
+                self.assertIn(name, denied.stderr)
+                self.assertNotIn("synthetic-only", denied.stderr)
+            git("commit", "-qm", "local")
+            git("rm", "-q", "--", name)
+            self.assertEqual(check("--staged").returncode, 0)
+            git("commit", "-qm", "removed")
+            head = git("rev-parse", "HEAD")
+            self.assertEqual(check().returncode, 0)
+            result = check("--push", "origin", updates=new_branch.replace(base, head))
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn(name, result.stderr)
+            self.assertNotIn(template, result.stderr)
+            for previous in (base, "0" * len(base)):
+                result = check(
+                    "--push", updates=f"refs/heads/main {head} refs/heads/main {previous}\n"
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(name, result.stderr)
+            self.assertEqual(
+                check("--push", updates=f"HEAD {base} refs/heads/main {base}\n").returncode, 0
+            )
 
     def test_docker_context_keeps_business_files_only(self):
         docker = shutil.which("docker")
@@ -586,8 +681,10 @@ class TemplateTest(unittest.TestCase):
                 "deploy/nginx.conf",
                 "scripts/new_service.py",
                 "scripts/check_boundaries.py",
+                "scripts/check_artifacts.py",
                 ".codex/hooks.json",
                 ".githooks/pre-commit",
+                ".githooks/pre-push",
                 "backend/tests/conftest.py",
                 "frontend/tests/vitest.config.ts",
                 "tests/__main__.py",

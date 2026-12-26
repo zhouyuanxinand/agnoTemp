@@ -26,6 +26,7 @@ _PROTECTED = {
     "revision",
     "config_revision",
     "trace_file",
+    "log_root",
     "content_trace_file",
     "api_key",
     "trace_api_key",
@@ -41,7 +42,10 @@ _OVERRIDES = {
     "AGENT_REVISION": "revision",
     "AGENT_CONFIG_REVISION": "config_revision",
     "AGENT_LOG_LEVEL": "log_level",
+    "AGENT_LOG_ROOT": "log_root",
     "AGENT_LOG_HEALTH_CHECKS": "log_health_checks",
+    "AGENT_LOG_VIEWER_ENABLED": "log_viewer_enabled",
+    "AGENT_TRACE_OVERVIEW_ENABLED": "trace_overview_enabled",
     "AGENT_TRACE_ENABLED": "trace_enabled",
     "AGENT_CONTENT_TRACE_ENABLED": "content_trace_enabled",
     "AGENT_TRACE_API_KEY": "trace_api_key",
@@ -79,7 +83,10 @@ class Settings(BaseModel):
     revision: Revision | None = None
     config_revision: Revision | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+    log_root: Path = Path("/opt/logs")
     log_health_checks: bool
+    log_viewer_enabled: bool
+    trace_overview_enabled: bool
     trace_enabled: bool
     content_trace_enabled: bool
     trace_api_key: SecretStr | None = Field(default=None, repr=False)
@@ -114,6 +121,19 @@ class Settings(BaseModel):
     @property
     def collect_content(self) -> bool:
         return self.trace_enabled and self.content_trace_enabled and self.trace_sample_rate > 0
+
+    @property
+    def show_overview(self) -> bool:
+        return (
+            self.trace_overview_enabled
+            and self.trace_api_key is not None
+            and self.trace_enabled
+            and self.trace_sample_rate > 0
+        )
+
+    @property
+    def show_logs(self) -> bool:
+        return self.log_viewer_enabled and self.trace_api_key is not None
 
     @model_validator(mode="after")
     def check_model(self) -> Self:

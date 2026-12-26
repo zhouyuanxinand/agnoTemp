@@ -56,6 +56,9 @@ def main() -> int:
         if mode == "eval":
             command.add_argument("entry_id", help="注册表中的入口 ID")
             command.add_argument(
+                "--report-json", action="store_true", help="输出无正文的批次结果与请求 ID"
+            )
+            command.add_argument(
                 "--concurrency",
                 type=int,
                 default=1,
@@ -113,6 +116,8 @@ def main() -> int:
         if args.action == "eval":
             if not 1 <= args.concurrency <= MAX_CONCURRENCY:
                 parser.error(f"--concurrency 应在 1 至 {MAX_CONCURRENCY} 之间")
+            if args.report_json:
+                options["report_json"] = True
             evaluate(args.port, args.entry_id, concurrency=args.concurrency, **options)
             return 0
         if args.action == "platform" and args.screenshots:

@@ -15,21 +15,25 @@ import { useHealth, type ConnectionState } from '../hooks/useHealth'
 
 export function Workbench() {
   const { connection, connect, lock } = useHealth()
+  const [view, setView] = useState<WorkspaceView>('run')
   const ready = connection.state === 'ready'
   const retry = () => connect(ready ? connection.token : '')
   if (ready && connection.entries[0]) {
     return <Runner first={connection.entries[0]} connection={connection} retry={retry} lock={lock} />
   }
+  const showLogs = ready && connection.capabilities.logViewer
   return (
     <>
-      <Connection connection={connection} retry={retry} />
-      <main className="frame workspace">
+      <Connection connection={connection} retry={retry} view={showLogs ? view : undefined} onView={setView} />
+      <main className="frame workspace" hidden={showLogs && view === 'trace'}>
         {connection.state === 'offline' &&
           <Alert showIcon type="error" title={connection.error} />}
         {connection.state === 'locked' &&
           <Access connect={connect} error={connection.error} />}
         {ready && <EmptyWorkbench />}
       </main>
+      {showLogs && view === 'trace' &&
+        <TracesPanel requiresKey={false} logs hidden={false} profile={connection.health.profile} />}
     </>
   )
 }
@@ -223,7 +227,8 @@ function Runner({ first, connection, retry, lock }: RunnerProps) {
       {/* 切到追踪查看时保留运行调试的页面，进行中的流式接收不中断。 */}
       <div hidden={view !== 'run'}>{workspace}</div>
       {(tracesVisited || traceRequest) && (
-        <TracesPanel requiresKey={capabilities.traceViewer} hidden={view !== 'trace'} profile={profile} lookup={traceRequest} />
+        <TracesPanel requiresKey={capabilities.traceViewer} overview={capabilities.traceOverview}
+          logs={capabilities.logViewer} hidden={view !== 'trace'} profile={profile} lookup={traceRequest} />
       )}
     </>
   )

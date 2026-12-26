@@ -7,6 +7,7 @@ CHECKS = {
     "archive": (
         f"{TEMPLATE}.test_documented_zip_matches_project_folder_and_readme",
         f"{TEMPLATE}.test_git_ignores_local_files_but_keeps_team_hooks",
+        f"{TEMPLATE}.test_private_artifacts_blocked_in_index_and_outgoing_history",
         f"{TEMPLATE}.test_zip_preserves_resources_and_fixture_bytes",
     ),
     "standalone": (
@@ -40,6 +41,7 @@ PYTEST = {
         "tests/test_multipart.py",
         "tests/test_capabilities.py",
         "tests/test_observability.py",
+        "tests/test_diagnostics.py",
         "tests/test_tracing.py",
         "tests/test_content_tracing.py",
     ),

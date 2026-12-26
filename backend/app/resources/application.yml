@@ -1,8 +1,11 @@
 # 只存非敏感默认值。容器入口固定监听地址与端口，匹配 Nginx 上游。
 host: 127.0.0.1
 port: 7777
-# 正常探针默认只写 DEBUG，失败始终按 HTTP 状态分级。
+# 控制台中正常探针默认只写 DEBUG。每日文件保留所有请求。
 log_health_checks: false
+# 两个只读视图独立开启，均另需独立追踪令牌。查看日志无需采集追踪。
+log_viewer_enabled: false
+trace_overview_enabled: false
 # 总开关控制元数据追踪。保存输入输出须另外开启内容级追踪。
 trace_enabled: true
 content_trace_enabled: false

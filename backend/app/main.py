@@ -8,7 +8,8 @@ import sys
 import uvicorn
 
 from app.core.config import StartupError, load_settings
-from app.core.observability import configure_agno_logging, log_event
+from app.core.log_files import DailyLog
+from app.core.observability import configure_agno_logging, file_log, log_event, project
 
 _HINTS = {
     "INITIALIZATION_FAILED": "检查环境名称、配置文件和必填项",
@@ -26,8 +27,10 @@ _HINTS = {
 logging.basicConfig(format="%(message)s", stream=sys.stdout)
 service_fields = {"environment": "unknown"}
 stage = "INITIALIZATION_FAILED"
+log_token = None
 try:
     settings = load_settings()
+    log_token = file_log.set(DailyLog(settings.log_root / project["name"]))
     service_fields = {"environment": settings.profile, **settings.revisions}
     logging.getLogger().setLevel(settings.log_level)
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -49,6 +52,8 @@ except Exception as exc:
         error_type=type(exc).__name__,
         **service_fields,
     )
+    if log_token:
+        file_log.reset(log_token)
     # 解析器和业务工厂抛出的异常可能包含整行配置，不能交给启动器打印。
     raise RuntimeError(f"服务初始化失败 [{code}]，{_HINTS[code]}") from None
 
@@ -78,6 +83,7 @@ if __name__ == "__main__":
             error_type=type(exc).__name__,
             **service_fields,
         )
+        file_log.reset(log_token)
         raise SystemExit(f"服务监听失败 [{code}]，请检查地址和端口 {settings.port}") from None
     with listener:
         log_event("service.listening", port=settings.port, **service_fields)

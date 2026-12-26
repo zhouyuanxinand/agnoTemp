@@ -37,7 +37,9 @@ def config_root(tmp_path_factory):
 def settings(config_root):
     from app.core.config import load_settings
 
-    return load_settings(config_root, {"SPRING_PROFILES_ACTIVE": "test"})
+    return load_settings(
+        config_root, {"SPRING_PROFILES_ACTIVE": "test", "AGENT_LOG_ROOT": str(config_root / "logs")}
+    )
 
 
 @pytest.fixture

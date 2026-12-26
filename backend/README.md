@@ -129,7 +129,11 @@ OpenAI 兼容模式通过 Agno `OpenAILike` 调用 `POST /chat/completions`，�
 
 用响应头 `X-Correlation-ID` 查找相同 `correlation_id` 的 JSON 事件。出现 5xx 时先找 `http.request.failed`。若已进入执行器，再看 `run.finished` 的执行结果、错误码、耗时和用量。组合调用只记录一次顶层运行。正常探针默认使用 DEBUG 级别，可设置 `AGENT_LOG_HEALTH_CHECKS=true` 切到 INFO。
 
-设置 `AGENT_LOG_LEVEL=DEBUG` 可查看模型、工具和步骤明细。开发与测试环境默认开启元数据追踪。生产环境按需在所选 `.env` 设置 `AGENT_TRACE_ENABLED=true` 并重启。在 `backend/` 运行 `uv run --locked python -m app.core.trace_report` 查看最近 100 次已采样运行。追加 `--by-protocol --by-stage` 按协议查看[各阶段耗时与模型用量](../documents/日志与可观测性规范.md#本机追踪与查询)，或单独使用 `--correlation-id=请求关联ID` 查看一次运行。
+[文件日志](app/core/log_files.py)默认写到 `/opt/logs/{appname}/{yyyy-MM-dd}-{序号}.log`，UTC 日切或 20 MiB 滚动，序号从 0 开始。每个请求及模型耗时都写文件，控制台单独按级别过滤。开发机可用 `AGENT_LOG_ROOT` 指定有写权限的目录。`asyncio.create_task` 继承请求上下文，每个任务单独生成 `task_id`。Azure 和 OpenAI 兼容模型逐轮传递 `X-Correlation-ID`。其他受信任的 HTTP 调用使用 [external_api](app/core/observability.py) 返回的关联头，在上下文中调用 `response.raise_for_status()`。错误仅记固定依赖名称、类型、耗时和可用的状态码。
+
+独立令牌 `AGENT_TRACE_API_KEY` 配合 `AGENT_LOG_VIEWER_ENABLED=true` 可查应用日志。启用元数据采集后配合 `AGENT_TRACE_OVERVIEW_ENABLED=true` 可查看[运行概览和时间轴](../documents/日志与可观测性规范.md#追踪查看页)，不要求内容库。
+
+设置 `AGENT_LOG_LEVEL=DEBUG` 可在控制台查看模型、工具和步骤明细。开发与测试环境默认开启元数据追踪。生产环境按需在所选 `.env` 设置 `AGENT_TRACE_ENABLED=true` 并重启。在 `backend/` 运行 `uv run --locked python -m app.core.trace_report` 查看最近 100 次已采样运行。追加 `--by-protocol --by-stage` 按协议查看[各阶段耗时与模型用量](../documents/日志与可观测性规范.md#本机追踪与查询)，或单独使用 `--correlation-id=请求关联ID` 查看一次运行。
 
 追加 `--list --outcome error` 查失败记录，或用 `--list --sort slowest` 查最慢的运行。用 `--trace-id` 复查明细。可选的 `AGENT_REVISION` 和 `AGENT_CONFIG_REVISION` 随当前应用写入生命周期日志、请求日志和公开运行的根 Span。用 `--by-revision` 做[版本对照](../documents/日志与可观测性规范.md#版本对照)，未标记的版本保持未知。
 

@@ -49,6 +49,24 @@ class EvaluationTest(unittest.TestCase):
         self.assertIn("通过用例中位数 无", failure.getvalue())
         self.assertNotIn("never-log", failure.getvalue())
 
+    def test_batch_json_is_comparable_and_omits_payloads(self):
+        with redirect_stdout(io.StringIO()) as output:
+            self.evaluate([self.row], report_json=True)
+        ok = json.loads(output.getvalue())
+        self.assertNotIn("never-log", output.getvalue())
+        self.assertEqual((ok["passed"], ok["failed"], ok["unverified"]), (1, 0, 0))
+        self.assertIsNone(ok["cases"][0]["correlation_id"])  # 服务未回传同一请求 ID
+        with (
+            redirect_stdout(io.StringIO()) as failure,
+            self.assertRaisesRegex(RuntimeError, "case_a"),
+        ):
+            self.evaluate([self.row], 1, report_json=True)
+        failed = json.loads(failure.getvalue())
+        self.assertEqual(ok["dataset_sha256"], failed["dataset_sha256"])
+        self.assertEqual((failed["failed"], failed["passed_median_ms"]), (1, None))
+        self.assertFalse(failed["cases"][0]["passed"])
+        self.assertNotIn("never-log", failure.getvalue())
+
     def test_delivery_is_additional_and_cannot_override_a_json_failure(self):
         verify = Mock(return_value=True)
         with redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "case_a"):

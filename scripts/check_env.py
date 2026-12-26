@@ -99,18 +99,19 @@ def hooks_hint() -> str | None:
     path, _, prefix = location.stdout.strip().partition("\n")
     hook = (ROOT / path).resolve()
     if hook == (ROOT / ".githooks/pre-commit").resolve():
-        if not hook.is_file():
-            return "缺少 .githooks/pre-commit，请核对开发包是否完整"
-        if not os.access(hook, os.X_OK):
-            return ".githooks/pre-commit 不可执行，请检查文件权限后运行 git hook run pre-commit"
+        for name in ("pre-commit", "pre-push"):
+            path = hook.with_name(name)
+            if not path.is_file():
+                return f"缺少 .githooks/{name}，请核对开发包是否完整"
+            if not os.access(path, os.X_OK):
+                return f".githooks/{name} 不可执行，请检查文件权限"
         return None
-    if value:
-        return f"core.hooksPath 指向 {value}，按 tests/README 将 check_boundaries.py --staged 接入该流程"
-    if prefix:
-        return "服务位于多项目仓库中，请将本服务的 check_boundaries.py --staged 接入仓库提交流程"
-    if hook.exists():
-        return "已有 .git/hooks/pre-commit，按 tests/README 将 check_boundaries.py --staged 接入原有流程"
-    return "运行 git config --local core.hooksPath .githooks 启用提交前检查"
+    if value or prefix or hook.exists() or hook.with_name("pre-push").exists():
+        return (
+            "保留仓库原有钩子，按 tests/README 接入 check_boundaries.py --staged、"
+            "check_artifacts.py --staged 和 check_artifacts.py --push"
+        )
+    return "审阅后运行 git config --local core.hooksPath .githooks 启用提交和推送前检查"
 
 
 def main(argv: list[str] | None = None) -> int:

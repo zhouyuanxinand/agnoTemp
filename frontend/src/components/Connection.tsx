@@ -11,7 +11,7 @@ export function Connection({ connection, retry, running = false, view, onView }:
   connection: ConnectionState
   retry: () => void
   running?: boolean
-  // 有公开入口时才提供视图切换，追踪记录只在入口运行后产生。
+  // 空项目显式启用日志查看后也可排查启动和 HTTP 请求。
   view?: WorkspaceView
   onView?: (view: WorkspaceView) => void
 }) {

@@ -26,6 +26,7 @@ trap 'exit 0' TERM INT
 cd /app
 # 同一份 --env-file 可带本机开发端口。容器内始终与 Nginx 上游保持一致。
 export AGENT_HOST=127.0.0.1 AGENT_PORT=7777
+export AGENT_LOG_ROOT=/opt/logs
 python -m app.main &
 services[$!]=AgentOS
 nginx -g 'daemon off;' &

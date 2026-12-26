@@ -26,6 +26,7 @@ FILES = (
     ".gitignore",
     ".codex/hooks.json",
     ".githooks/pre-commit",
+    ".githooks/pre-push",
     ".python-version",
     ".github/workflows/boundaries.yml",
     ".forgejo/workflows/ci.yml",
@@ -73,6 +74,7 @@ FILES = (
     "scripts/new_service.py",
     "scripts/check_env.py",
     "scripts/check_boundaries.py",
+    "scripts/check_artifacts.py",
     "scripts/codex_boundary.py",
     "scripts/docker_archive.py",
 )
@@ -118,6 +120,7 @@ LOCAL_NAMES = (
     "*.tar.*",
     "*.sqlite*",
     "*.db-*",
+    "*.[lL][oO][gG].*",
     "node_modules",
     "__pycache__",
     "*.egg-info",

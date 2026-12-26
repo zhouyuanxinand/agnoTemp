@@ -27,6 +27,7 @@ from app.core.observability import (
 from app.harness.execution import require_foreground
 
 from .control import begin_run
+from .traces import LOGS, OVERVIEW, TIMELINE
 
 
 def checked_text(content: object) -> str:
@@ -74,7 +75,17 @@ class RequestMiddleware:
         self.log_health_checks = settings.log_health_checks
         # 暂停查看时仍须从关联 ID 中排除已配置的令牌。
         self.trace_key = settings.trace_api_key
+        self.credential_digests = frozenset(
+            sha256(item.get_secret_value().encode()).digest()
+            for item in (self.key, self.trace_key, settings.openai_api_key, settings.azure_api_key)
+            if item
+        )
         self.viewer = viewer and self.trace_key is not None
+        self.readers = {
+            OVERVIEW: settings.show_overview and bool(protocols),
+            TIMELINE: settings.show_overview and bool(protocols),
+            LOGS: settings.show_logs,
+        }
         self.dashboard_origins = settings.trace_dashboard_origins if self.viewer else ()
         self.dashboard = CORSMiddleware(
             self._dispatch,
@@ -110,19 +121,22 @@ class RequestMiddleware:
     async def _dispatch(self, scope: Scope, receive: Receive, send: Send) -> None:
         headers = Headers(scope=scope)
         path = scope["path"]
-        query = scope["type"] == "http" and _trace_path(path)
+        route = path.rstrip("/")
+        query = scope["type"] == "http" and (route in self.readers or _trace_path(path))
         # 在鉴权和建立日志、追踪上下文之前替换误用的令牌，拒绝响应也遵循相同规则。
         scheme, _, credential = headers.get("authorization", "").strip().partition(" ")
         bearer = credential.strip() if scheme.lower() == "bearer" else ""
+        digests = self.credential_digests
+        if bearer:
+            digests = digests | {sha256(bearer.encode()).digest()}
 
         def public_id(name: str) -> str:
             value = headers.get(name, "")
             if (
                 not CORRELATION_ID.fullmatch(value)
                 or value in headers.getlist("x-run-key")
-                or (self.key and compare_digest(value, self.key.get_secret_value()))
-                or (self.trace_key and compare_digest(value, self.trace_key.get_secret_value()))
-                or value == bearer
+                or value.lower().startswith("sk-")
+                or sha256(value.encode()).digest() in digests
             ):
                 return ""
             return value
@@ -136,7 +150,7 @@ class RequestMiddleware:
             self.provider,
             self.protocols.get(path, "native"),
             getattr(state, "run_tracer", None),
-            bearer_digest=sha256(bearer.encode()).digest() if bearer else None,
+            credential_digests=digests,
             content_tracing=getattr(state, "trace_store", None) is not None,
             revisions=self.revisions,
         )
@@ -170,7 +184,7 @@ class RequestMiddleware:
             await send(message)
 
         try:
-            if query and not self.viewer:
+            if query and not self.readers.get(route, self.viewer):
                 await JSONResponse({"detail": "Not Found"}, status_code=404)(
                     scope, receive, send_with_id
                 )

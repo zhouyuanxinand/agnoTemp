@@ -8,6 +8,7 @@ from time import perf_counter, time_ns
 
 from agno.models.response import ModelResponse, ModelResponseEvent
 
+from app.core.observability import correlation_headers
 from app.core.tracing import record_detail
 from app.harness.execution import active_run, error_code, milliseconds
 
@@ -40,6 +41,7 @@ def _observe_model(model, kwargs):
     identity = dict(stats.identity, component_id=component, model_id=model.id)
     started = perf_counter()
     failure = None
+    status = None
     outcome = "error"
     try:
         yield
@@ -48,6 +50,7 @@ def _observe_model(model, kwargs):
         outcome = "cancelled"
         raise
     except Exception as exc:
+        status = getattr(exc, "status_code", None)
         failure = stats.errors[response.run_id] = error_code(exc)
         raise
     finally:
@@ -90,6 +93,7 @@ def _observe_model(model, kwargs):
                     ),
                     outcome=outcome,
                     error_code=failure,
+                    status=status if isinstance(status, int) else None,
                 ),
             )
 
@@ -161,6 +165,13 @@ class ObservedModel:
 
 class ObservedChat(ObservedModel):
     """兼容接口和 Azure 共用 Agno 的 Chat Completions 用量解析。"""
+
+    def get_request_params(self, *args, **kwargs):
+        params = super().get_request_params(*args, **kwargs)
+        if headers := correlation_headers():
+            # 每轮单独构造，不在跨请求复用的模型或客户端上保留请求标识。
+            params["extra_headers"] = {**(params.get("extra_headers") or {}), **headers}
+        return params
 
     def _get_metrics(self, response_usage):
         metrics = super()._get_metrics(response_usage)

@@ -107,6 +107,65 @@ export const traceUsageSchema = z.object({
 })
 export type TraceUsage = z.infer<typeof traceUsageSchema>
 
+const metrics = z.object({
+  success: z.number(), p50_ms: count, p95_ms: count, p95_ttft_ms: count, ttft_samples: count,
+  input_tokens: count, output_tokens: count, cache_read_tokens: count, model_calls: count, metered_calls: count,
+})
+const rollup = metrics.extend({ runs: z.number() })
+const stage = z.enum(['model.finished', 'tool.finished', 'workflow.step.finished'])
+const labels = z.object({
+  component_id: z.string().optional(), model_id: z.string().optional(),
+  tool_name: z.string().optional(), step_name: z.string().optional(),
+})
+const run = traceUsageSchema.extend({ end_time: instant, version: z.string().optional() })
+const overview = z.object({
+  store: z.literal('ready'), runs: z.number(), has_more: z.boolean(), items: z.array(run),
+  totals: metrics, bucket_seconds: z.number(),
+  buckets: z.array(rollup.extend({ start: instant })),
+  entries: z.array(rollup.extend({ entry_id: z.string(), entry_kind: z.string() })),
+  errors: z.record(z.string(), z.number()),
+  stages: z.array(labels.extend({
+    name: stage, calls: z.number(), timed_calls: z.number(), total_ms: count, error: z.number(),
+  })),
+})
+export type Overview = z.infer<typeof overview>
+const overviewResult = z.union([overview, z.object({ store: z.enum(['missing', 'uninitialized']) })])
+const timeline = z.array(traceUsageSchema.extend({
+  ...labels.shape, name: z.string(), start_time: instant, offset_ms: count, task_id: z.string().optional(),
+  span_id: z.string(), parent_span_id: z.string().nullable(), step_id: z.string().optional(),
+}))
+export type Timeline = z.infer<typeof timeline>
+
+const event = labels.extend({
+  timestamp: instant, level: z.string(), event: z.string(), correlation_id: traceUsageSchema.shape.correlation_id.nullable(),
+  trace_id: traceId.nullable(), duration_ms: count, error_code: z.string().nullish(), status: count,
+  entry_id: z.string().nullish(), dependency: z.string().nullish(),
+  outcome: traceUsageSchema.shape.outcome.nullable().catch(undefined),
+  route: z.string().nullish(), method: z.string().nullish(),
+})
+const logs = z.object({
+  date: z.string().date(), next: z.string().nullable(),
+  items: z.array(z.object({ file: z.string(), line: z.string() }).transform(({ file, line }) => ({
+    file, line, ...event.parse(JSON.parse(line)),
+  }))),
+})
+
+export function getOverview(params: URLSearchParams, token: string, signal: AbortSignal) {
+  return request('/api/v1/traces/overview?' + params, token, signal, overviewResult)
+}
+
+export function getTimeline(params: URLSearchParams, token: string, signal: AbortSignal) {
+  return request('/api/v1/traces/timeline?' + params, token, signal, timeline)
+}
+
+export function getLogs(params: URLSearchParams, token: string, signal: AbortSignal) {
+  return request('/api/v1/traces/logs?' + params, token, signal, logs)
+}
+
+export function validRequestId(value: string, token: string) {
+  return value !== token && !/^sk-/i.test(value) && /^[a-zA-Z0-9._-]{1,64}$/.test(value)
+}
+
 export class TraceError extends Error {
   constructor(message: string, readonly kind: 'disabled' | 'unavailable' | 'invalid' | 'failed' | 'missing') {
     super(message)
@@ -120,7 +179,7 @@ async function request<T>(path: string, token: string, signal: AbortSignal, sche
   })
   const id = response.headers.get('X-Correlation-ID')
   if (response.status === 401) {
-    throw new Unauthorized(id && id !== token && /^[a-zA-Z0-9._-]{1,64}$/.test(id) ? id : undefined)
+    throw new Unauthorized(id && validRequestId(id, token) ? id : undefined)
   }
   if (!response.ok) throw failure(response)
   return schema.parse(await response.json())

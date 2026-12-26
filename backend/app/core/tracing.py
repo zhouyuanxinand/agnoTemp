@@ -45,6 +45,7 @@ from .observability import (
     project,
     public_fields,
     request_context,
+    task_id,
 )
 
 _store_failed = ContextVar("trace_store_failed", default=False)
@@ -170,6 +171,8 @@ def finish_span(span: Span | None, fields: dict, *, end: int | None = None) -> N
     if span is None:
         return
     span.set_attributes({k: v for k, v in public_fields(fields).items() if v is not None})
+    if identity := task_id():
+        span.set_attribute("task_id", identity)
     span.set_status(StatusCode.OK if fields["outcome"] == "success" else StatusCode.ERROR)
     span.end(end_time=end)
 

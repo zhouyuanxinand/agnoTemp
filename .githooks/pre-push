@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+service=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec uv run --quiet --directory "$service" python -X utf8 scripts/check_artifacts.py --push="${1:-}"

@@ -68,7 +68,9 @@ async function capture(page: Page, folder: string) {
   })
 }
 
-async function runCase(page: Page, base: string, agent: Entry, sample: PreviewCase, index: number) {
+type Readers = Awaited<ReturnType<typeof localService>>
+
+async function runCase(page: Page, base: string, agent: Entry, sample: PreviewCase, index: number, readers: Readers) {
   const input = page.getByLabel(agent.inputLabel, { exact: true })
   const preset = agent.example && index === 0
   const raw = preset ? sample.text : '  ' + sample.text + '\n'
@@ -165,7 +167,7 @@ async function runCase(page: Page, base: string, agent: Entry, sample: PreviewCa
     expect(await info.innerText(), label).not.toContain(response.request().headers()['x-run-key']!)
     // 每个入口用首条样例核验两种协议的追踪。未开启查看时只核验流式运行后的提示。
     if (index === 0 && (traceKey || mode === 'stream')) {
-      await checkTraces(page, requestId, view.traceInput ?? submitted, view.expected)
+      await checkTraces(page, requestId, view.traceInput ?? submitted, view.expected, readers)
     }
     await toggle.click()
     console.info(`${label} · 提交至预览核验 ${previewMs.toFixed(1)} ms`)
@@ -173,7 +175,7 @@ async function runCase(page: Page, base: string, agent: Entry, sample: PreviewCa
 }
 
 // 从运行诊断打开追踪查看页。服务未开放追踪查看时核对页面说明原因，启用后核对按请求 ID 找到刚才的运行。
-async function checkTraces(page: Page, requestId: string, input: string, expected: Record<string, unknown>) {
+async function checkTraces(page: Page, requestId: string, input: string, expected: Record<string, unknown>, readers: Readers) {
   const output = page.getByRole('region', { name: '运行结果' })
   await output.getByRole('button', { name: '查看追踪' }).click()
   const view = page.getByRole('main', { name: '追踪查看' })
@@ -186,6 +188,25 @@ async function checkTraces(page: Page, requestId: string, input: string, expecte
       await key.fill(traceKey)
       await view.getByRole('button', { name: '打开追踪' }).click()
     }
+    if (readers.traceOverview) {
+      const timeline = view.getByRole('region', { name: '调用时间轴' })
+      await timeline.filter({ hasText: requestId }).waitFor(runWait)
+      expect(await timeline.innerText()).not.toContain(input)
+      if (readers.logViewer) await timeline.getByRole('button', { name: '查请求日志' }).click()
+    }
+    if (readers.logViewer) {
+      const row = view.locator('article').filter({ hasText: 'run.finished' }).first()
+      await row.locator('summary').click()
+      const line = await row.locator('pre').innerText()
+      expect(JSON.parse(line)).toMatchObject({ event: 'run.finished', correlation_id: requestId, outcome: 'success' })
+      expect(line).not.toContain(traceKey)
+      expect(line).not.toContain(input)
+    }
+    if ((readers.traceOverview || readers.logViewer) && readers.traceViewer) {
+      await view.getByText('内容追踪', { exact: true }).click()
+    }
+  }
+  if (traceKey && readers.traceViewer) {
     await head.filter({ hasText: requestId }).waitFor(runWait)
     expect(await detail.locator('.trace-ids').innerText(), '追踪详情').toContain(requestId)
     expect(await detail.getByText('本次运行的输入与输出').count(), '追踪详情').toBe(1)
@@ -195,7 +216,7 @@ async function checkTraces(page: Page, requestId: string, input: string, expecte
     expect(shownInput?.trim(), '追踪输入').toBe(input)
     expect(JSON.parse(shownOutput ?? ''), '追踪输出').toMatchObject(expected)
     console.info('追踪查看页 · 已按请求 ID 核对本次运行的输入和输出')
-  } else {
+  } else if (!traceKey) {
     await view.getByText('服务未开放追踪查看').waitFor(runWait)
     expect(await head.count()).toBe(0)
     console.info('追踪查看页 · 服务未开放追踪查看，页面已说明原因')
@@ -209,8 +230,9 @@ async function checkTraces(page: Page, requestId: string, input: string, expecte
 }
 
 it.runIf(port)('从部署页面逐个运行入口并核对 HTTP 和流式结果', async () => {
-  const { base, entries: agents, traceViewer } = await localService(port)
-  expect(traceViewer, '查看能力须与本次验收的 AGENT_TEST_TRACE_KEY 配置一致').toBe(Boolean(traceKey))
+  const readers = await localService(port)
+  const { base, entries: agents, traceViewer, traceOverview, logViewer } = readers
+  expect(Boolean(traceViewer || traceOverview || logViewer), '查看能力须与本次验收的 AGENT_TEST_TRACE_KEY 配置一致').toBe(Boolean(traceKey))
   const browser = await openBrowser()
   try {
     const screenshots = process.env.AGENT_TEST_SCREENSHOTS === '1'
@@ -263,7 +285,7 @@ it.runIf(port)('从部署页面逐个运行入口并核对 HTTP 和流式结果'
       const input = page.getByLabel(agent.inputLabel, { exact: true })
       expect(await input.inputValue()).toBe(previewInput(agent.example).draft)
       if (agent.example) expect(cases[0].text, agent.id).toBe(agent.example)
-      for (const [index, sample] of cases.entries()) await runCase(page, base, agent, sample, index)
+      for (const [index, sample] of cases.entries()) await runCase(page, base, agent, sample, index, readers)
     }
     expect(errors).toEqual([])
   } finally {

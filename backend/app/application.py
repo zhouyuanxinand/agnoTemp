@@ -13,6 +13,7 @@ from .api import api_router, run_error_response, traces_router
 from .api.control import cancel_endpoint
 from .api.events import PlatformAGUI
 from .api.middleware import RequestMiddleware, validate_native_message
+from .api.traces import diagnostics_router
 from .core.config import APP_DIR, Settings
 from .core.observability import configure_agno_logging, log_event
 from .core.tracing import content_store, trace_database, trace_store
@@ -157,6 +158,7 @@ def create_app(settings: Settings) -> FastAPI:
         async def health():
             return {"status": "ok"}
 
+    app.include_router(diagnostics_router(settings, has_entries=bool(registry)))
     if settings.run_timeout_seconds is not None:
         app.add_middleware(RunDeadline, seconds=settings.run_timeout_seconds)
     protocols = {entry.json_path: "json" for entry in registry}

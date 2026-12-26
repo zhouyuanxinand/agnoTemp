@@ -5,6 +5,7 @@ from agno.models.base import Model
 from agno.models.openai import OpenAILike
 
 from app.core.config import Settings
+from app.core.observability import external_api
 
 from .azure import StructuredAzureOpenAI
 from .local import LocalModel
@@ -58,8 +59,9 @@ async def check_model_access(settings: Settings) -> None:
         params = {"api-version": settings.azure_api_version}
     async with httpx.AsyncClient(timeout=10) as client:
         try:
-            response = await client.get(url, params=params, headers=headers)
-            response.raise_for_status()
+            with external_api(settings.model_provider) as correlation:
+                response = await client.get(url, params=params, headers=headers | correlation)
+                response.raise_for_status()
         except httpx.HTTPError:
             raise RuntimeError(
                 f"{settings.model_provider} 连通性检查失败，请核对网络、资源和权限"

@@ -17,6 +17,8 @@ export interface RunCapabilities {
   keepalive: boolean
   stepIds: boolean
   traceViewer: boolean
+  traceOverview?: boolean
+  logViewer?: boolean
   timeoutSeconds?: number | null
 }
 
@@ -30,6 +32,8 @@ export function readCapabilities(headers: Headers): RunCapabilities {
     keepalive: features.includes('keepalive'),
     stepIds: features.includes('step-id'),
     traceViewer: headers.get('X-Trace-Viewer') === 'bearer',
+    ...(headers.get('X-Trace-Overview') === 'bearer' && { traceOverview: true }),
+    ...(headers.get('X-Log-Viewer') === 'bearer' && { logViewer: true }),
     timeoutSeconds: limit === 'off' ? null
       : /^\d+(?:\.\d+)?(?:e-\d+)?$/.test(limit) && seconds > 0 && seconds <= 110 ? seconds : undefined,
   }

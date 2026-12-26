@@ -185,11 +185,12 @@ async def test_agui_run_id_never_records_the_bearer(
     options, monkeypatch, service_logs, caplog, protected
 ):
     key = "1234567890abcdef" * 2
+    reader = "0011aabb" * 4
     other = "953ab420-82ef-4e8f-a868-ee5749764d39"
-    settings = options(AGENT_API_KEY=key if protected else "")
+    settings = options(AGENT_API_KEY=key if protected else "", AGENT_TRACE_API_KEY=reader)
     caplog.set_level(logging.DEBUG, logger="agent_service")
     async with client_for(settings, monkeypatch) as client:
-        for run_id in (key, other):
+        for run_id in (key, other, reader):
             reply = await client.post(
                 "/api/probe/agui",
                 headers={"Authorization": f"Bearer {key}", "X-Correlation-ID": run_id},
@@ -199,13 +200,17 @@ async def test_agui_run_id_never_records_the_bearer(
             assert frames[-1]["type"] == "RUN_FINISHED"
             assert frames[-1]["runId"] == run_id
             assert reply.headers["x-correlation-id"] != key
+            assert reply.headers["x-correlation-id"] != reader
     assert key not in caplog.text
-    first, second = service_logs("run.finished")
+    assert reader not in caplog.text
+    first, second, third = service_logs("run.finished")
     assert "run_id" not in first and second["run_id"] == other
+    assert "run_id" not in third
     spans = trace_report.report(settings.trace_file, correlation_id=first["correlation_id"])
     assert {row["name"] for row in spans} >= {"agent.run", "model.finished"}
     assert key not in json.dumps(spans)
     assert key.encode() not in settings.trace_file.read_bytes()
+    assert reader.encode() not in settings.trace_file.read_bytes()
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -642,6 +647,16 @@ async def test_list_slow_runs_and_compare_revisions(options, monkeypatch, servic
     assert query("--entry-id", "unknown")["runs"] == 0
     [root] = [s for s in query("--trace-id", item["trace_id"]) if not s["parent_span_id"]]
     assert root["revision"] == "build-1" and root["correlation_id"] == item["correlation_id"]
+    # 旧记录没有逐轮上报覆盖数，跨版本统计不能把缺失当成 0。
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "UPDATE agno_spans SET attributes=json_remove(attributes, '$.metered_calls') "
+            "WHERE parent_span_id IS NULL AND trace_id=?",
+            (first["trace_id"],),
+        )
+    overview = query("--overview")
+    assert overview["totals"]["metered_calls"] is overview["entries"][0]["metered_calls"] is None
+    assert any(bucket["metered_calls"] is None for bucket in overview["buckets"])
 
 
 def test_report_cli_is_read_only_without_traces(options, monkeypatch, capsys):

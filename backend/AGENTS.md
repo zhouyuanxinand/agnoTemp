@@ -38,7 +38,7 @@
 - 新增[业务资源](README.md)只放非敏感 JSON 或 YAML，检查独立服务和镜像内相对路径。前端需要共享字段时显式更新 Vite 与 Docker 构建输入，避免把后端资源整体注入页面。
 - Agent 实例不保留跨用户的可变状态、消息或临时凭据。业务标识只传给执行器，日志按[字段白名单](app/core/observability.py)记录元数据。保留公共工厂对 SDK 诊断的过滤，以及未启用内容级追踪时执行期间的追踪隔离。异常回归同时检查独立 Python 调用和 HTTP 入口。
 - 通过[公共执行器](app/harness/execution.py)记录最外层运行。流式结果通过终止事件和最终输出校验后才算成功。按 Agno 运行标识汇总用量，避免重复累计成员、步骤和父级统计。并发委派要对照实际调用、组件上限和工具归属，验证超时或取消时子任务退出且其他运行不受影响。保持[事件和错误码](../documents/日志与可观测性规范.md)与用例同步。
-- HTTP 鉴权、请求 ID 和访问日志集中在[请求中间件](app/api/middleware.py)。发送响应头前的未处理异常返回固定错误和请求 ID，发送后禁止二次响应。启动失败使用[固定错误码与提示](app/main.py)，不得回显异常原文。
+- HTTP 鉴权、请求 ID 和访问日志集中在[请求中间件](app/api/middleware.py)。发送响应头前的未处理异常返回固定错误和请求 ID，发送后禁止二次响应。启动失败使用[固定错误码与提示](app/main.py)，不得回显异常原文。 复用 [JSON 日志](app/core/observability.py) 和 [日期分片](app/core/log_files.py)，日志、任务与模型请求继承 `correlation_id`，异步任务另记 `task_id`。外部 HTTP 调用用 `external_api` 传递关联头并在块内核对状态。日志及元数据网页查看各自显式授权，禁止用服务令牌读取或透传路径。
 - [模型和工具调用](app/models/observed.py)与工作流步骤的明细复用[本机追踪](app/core/tracing.py)与日志的字段白名单。名称只用静态标识。业务代码不得开启宿主的自动采集，也不把追踪库注册为 AgentOS 的会话库。[内容级追踪](../documents/日志与可观测性规范.md#内容级追踪)仅在总开关和内容开关都开启时采集。查看令牌与服务令牌分离，导出前检查属性、异常说明和事件。变更采样和存储时验证关闭、空注册表、存储不可用、已有宿主 Provider 或插桩、采样一致性、并发隔离及只读汇总。
 - 修改[阶段汇总](../documents/日志与可观测性规范.md#本机追踪与查询)时，按根运行筛选后再统计明细。区分缺失用量与明确的零值，缓存读取和推理 Token 只作分项。并行阶段耗时不能相加当作整次运行耗时。
 - Azure 只在 [模型适配层](app/models/azure.py) 调整发送给供应商的 JSON Schema。保留业务模型的完整校验、OpenAPI 约束和前端契约。改动后检查普通和流式请求实际发送的结构、嵌套字段及不合规响应。
@@ -67,7 +67,7 @@ pytest 与 coverage 设置分别放在 [tests/pytest.ini](tests/pytest.ini) 和 
 | Agent 注册、JSON 参数映射、路由冲突、普通与流式实例一致性 | `uv run --locked pytest -q tests/test_registry.py` |
 | 输入输出、公共工厂和模型适配 | `uv run --locked pytest -q tests/test_agent.py` |
 | 空项目、接口、公共鉴权、流式失败和文档 | `uv run --locked pytest -q tests/test_http.py` |
-| 运行日志、SDK 诊断与本机追踪 | `uv run --locked pytest -q tests/test_observability.py tests/test_tracing.py`，按影响补验请求、编排和模型适配 |
+| 运行日志、SDK 诊断与本机追踪 | `uv run --locked pytest -q tests/test_observability.py tests/test_diagnostics.py tests/test_tracing.py`，按影响补验请求、编排和模型适配 |
 | 内容级追踪、追踪查询接口与凭据剔除 | `uv run --locked pytest -q tests/test_content_tracing.py` |
 | Azure SDK 和生产启动 | `uv run --locked pytest -q tests/test_azure.py`，仅模拟传输 |
 | OpenAI 兼容接口和生产启动 | `uv run --locked pytest -q tests/test_openai.py`，仅模拟传输 |

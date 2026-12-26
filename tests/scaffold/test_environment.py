@@ -161,6 +161,11 @@ class EnvironmentTest(unittest.TestCase):
         self.assertNotIn("Git 钩子", report)
         status, report = self.run_checks(hooks={"config": "hooks/shared"})
         self.assertIn("check_boundaries.py --staged", report)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "pre-push").touch()
+            _, report = self.run_checks(hooks={"rev-parse": str(Path(tmp) / "pre-commit")})
+            self.assertIn("check_artifacts.py --push", report)
+            self.assertNotIn("git config --local core.hooksPath", report)
 
     def test_nested_service_keeps_the_parent_hook_configuration(self):
         status, report = self.run_checks(

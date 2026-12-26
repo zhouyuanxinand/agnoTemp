@@ -21,6 +21,8 @@ jobs:
     env:
       AGNO_TELEMETRY: "false"
     steps:
+      - name: Check tracked paths for local artifacts
+        run: uv run python -X utf8 scripts/check_artifacts.py
       - name: Check test locations and imports
         run: uv run python -X utf8 scripts/check_boundaries.py --no-dialog
       - name: Verify the boundary checks

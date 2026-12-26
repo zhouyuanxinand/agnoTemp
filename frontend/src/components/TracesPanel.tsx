@@ -5,11 +5,16 @@ import { Unauthorized } from '../api/client'
 import type { Health } from '../api/protocol'
 import {
   getTrace, getTraceUsage, listTraces, lookupTrace, traceOutcomeNames, traceStatusNames, traceTypeName, TraceError,
+  validRequestId,
 } from '../api/traces'
 import type { TraceDetail, TraceNode, TracePage, TraceSummary, TraceUsage } from '../api/traces'
+import { Diagnostics, type Location } from './Diagnostics'
 
 interface Props {
   hidden: boolean
+  overview?: boolean
+  logs?: boolean
+  requiresKey: boolean
   // 当前环境决定环境文件的名称，用于说明如何开启追踪。
   profile: Health['profile']
   // 从运行诊断带入的请求 ID。序号变化时重新查找，即使两次是同一个 ID。
@@ -131,14 +136,14 @@ function Usage({ usage }: { usage?: TraceUsage }) {
   )
 }
 
-export function TracesPanel({ requiresKey, ...props }: Props & { requiresKey: boolean }) {
-  if (requiresKey) return <TraceAccess {...props} />
+export function TracesPanel(props: Props) {
+  if (props.requiresKey || props.overview || props.logs) return <TraceAccess {...props} />
   const { profile } = props
   return (
     <main className="frame workspace" hidden={props.hidden} aria-label="追踪查看">
       <Alert showIcon type="info" title="服务未开放追踪查看"
-        description={`可先用请求 ID 查询服务端日志。内容级追踪会保存输入和输出。如需查看，在 backend/app/config/${profile}.env 中设置 AGENT_TRACE_ENABLED=true、AGENT_CONTENT_TRACE_ENABLED=true 和独立的 AGENT_TRACE_API_KEY。`
-          + ` 确保采样率大于 0，重启服务并刷新入口。没有该文件时，先从同目录的 ${profile}.env.example 复制一份。`} />
+        description={`可先用请求 ID 查询服务端日志。在 backend/app/config/${profile}.env 设置独立的 AGENT_TRACE_API_KEY，按需开启 AGENT_LOG_VIEWER_ENABLED=true 或 AGENT_TRACE_OVERVIEW_ENABLED=true。`
+          + `运行概览需要 AGENT_TRACE_ENABLED=true 和大于 0 的采样率。内容级追踪会保存输入和输出，需另设 AGENT_CONTENT_TRACE_ENABLED=true。重启服务并刷新入口。没有该文件时，先从同目录的 ${profile}.env.example 复制一份。`} />
     </main>
   )
 }
@@ -147,13 +152,42 @@ function TraceAccess(props: Props) {
   const [token, setToken] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [error, setError] = useState<string>()
+  const { overview, logs, requiresKey: content, lookup } = props
+  const first = overview ? 'overview' : logs ? 'logs' : 'content'
+  const [location, go] = useState<Location>({ view: first, id: lookup?.id })
+  useEffect(() => {
+    if (lookup) go({ view: first, id: lookup.id })
+  }, [first, lookup])
   const lock = useCallback((reason?: string) => {
     setToken(null)
     setDraft('')
     setError(reason)
   }, [])
 
-  if (token !== null) return <TraceBrowser {...props} token={token} lock={lock} />
+  const options: { value: Location['view']; label: string }[] = []
+  if (overview) options.push({ value: 'overview', label: '运行概览' })
+  if (logs) options.push({ value: 'logs', label: '请求日志' })
+  if (content) options.push({ value: 'content', label: '内容追踪' })
+  const contentLookup = useMemo(() => location.id ? { id: location.id, seq: 0 } : undefined, [location])
+  if (token !== null) return (
+    <main className="frame workspace traces" hidden={props.hidden} aria-label="追踪查看">
+      <div className="intro">
+        <div>
+          <h1>追踪查看</h1>
+          <p>{location.view === 'content' ? '查看每次运行的调用过程、模型与工具的输入输出，以及 Token 和工具调用统计。'
+            : location.view === 'logs' ? '按 UTC 日期查看应用写入的原始 JSON 日志，最新记录在前。'
+            : '查看已采样的运行，按请求 ID 定位每次调用。'}</p>
+        </div>
+        <Button onClick={() => lock()}>锁定追踪</Button>
+      </div>
+      {options.length > 1 && <Segmented<Location['view']> className="diagnostic-tabs" aria-label="查看范围"
+        value={location.view} options={options} onChange={(view) => go({ view, id: location.id, day: location.day })} />}
+      {location.view === 'content'
+        ? <TraceBrowser token={token} lookup={contentLookup} lock={lock} />
+        : <Diagnostics token={token} lock={lock} location={location} go={go}
+            overview={overview} logs={logs} content={content} />}
+    </main>
+  )
   return (
     <main className="frame workspace" hidden={props.hidden} aria-label="追踪查看">
       <form className="setup access" onSubmit={(event) => {
@@ -164,7 +198,7 @@ function TraceAccess(props: Props) {
         setError(undefined)
       }}>
         <h1>查看运行追踪</h1>
-        <p>追踪可能包含输入和输出。使用独立的查看令牌，令牌只保留在本页内存中。</p>
+        <p>{content ? '追踪可能包含输入和输出。' : '当前仅开放脱敏诊断。'}使用独立的查看令牌，令牌只保留在本页内存中。</p>
         <label htmlFor="trace-key">追踪查看令牌</label>
         <Input.Password id="trace-key" autoComplete="off" placeholder="输入 AGENT_TRACE_API_KEY"
           value={draft} onChange={(event) => setDraft(event.target.value)} />
@@ -175,7 +209,7 @@ function TraceAccess(props: Props) {
   )
 }
 
-function TraceBrowser({ token, hidden, lookup, lock }: Props & {
+function TraceBrowser({ token, lookup, lock }: Pick<Props, 'lookup'> & {
   token: string
   lock: (reason?: string) => void
 }) {
@@ -246,6 +280,10 @@ function TraceBrowser({ token, hidden, lookup, lock }: Props & {
   const openLookup = useCallback((id: string) => {
     pending.current?.abort()
     if (!id) return
+    if (!validRequestId(id, token)) {
+      void message.warning('请填写有效的请求 ID')
+      return
+    }
     pending.current = new AbortController()
     const { signal } = pending.current
     lookupTrace(id, token, signal)
@@ -281,14 +319,7 @@ function TraceBrowser({ token, hidden, lookup, lock }: Props & {
   ] as const
 
   return (
-    <main className="frame workspace traces" hidden={hidden} aria-label="追踪查看">
-      <div className="intro">
-        <div>
-          <h1>追踪查看</h1>
-          <p>查看每次运行的调用过程、模型与工具的输入输出，以及 Token 和工具调用统计。</p>
-        </div>
-        <Button onClick={() => lock()}>锁定追踪</Button>
-      </div>
+    <>
       <div className="trace-toolbar">
         <label htmlFor="trace-range">时间范围</label>
         <Segmented id="trace-range" className="trace-range" value={range} options={ranges}
@@ -398,6 +429,6 @@ function TraceBrowser({ token, hidden, lookup, lock }: Props & {
           </section>
         </div>
       )}
-    </main>
+    </>
   )
 }

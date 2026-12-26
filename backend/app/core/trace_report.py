@@ -40,9 +40,16 @@ def _metrics(rows, totals):
             continue
         values = sorted(row[field] for row in rows if field in row)
         item[label] = values[math.ceil(0.95 * len(values)) - 1] if values else None
+        if field == "duration_ms":
+            item["p50_ms"] = values[(len(values) - 1) // 2] if values else None
+        else:
+            item["ttft_samples"] = len(values)
     for field in totals:
         values = [row[field] for row in rows if field in row]
         item[field] = sum(values) if values else None
+        # 旧追踪没有按轮计量的记录，汇总、入口和时段都不能把它们当成零轮。
+        if field == "metered_calls" and len(values) != len(rows):
+            item[field] = None
     return item
 
 
@@ -83,15 +90,37 @@ def _summary(roots, *, by_protocol=False, by_revision=False, details=None):
         item = {key: value or None for key, value in zip(labels, keys, strict=True)}
         item["runs"] = len(rows)
         item.update(_metrics(rows, _RUN_TOTALS))
-        # 旧追踪没有按轮计量的记录，不能把它们当成零轮。
-        if any("metered_calls" not in row for row in rows):
-            item["metered_calls"] = None
         if details is not None:
             item["stages"] = _stages(
                 detail for trace_id, _ in group for detail in details[trace_id]
             )
         entries.append(item)
     return {"runs": len(roots), "entries": entries}
+
+
+def _overview(items, details):
+    """按运行结束时间分桶。只使用选中的根运行，模型与工具另按累计耗时排名。"""
+    times = [datetime.fromisoformat(row["end_time"]) for row in items]
+    span = (max(times) - min(times)).total_seconds() if times else 0
+    seconds = next((size for size in (60, 300, 3600) if span <= 24 * size), 86400)
+    buckets = defaultdict(list)
+    errors = Counter()
+    for row, end in zip(items, times, strict=True):
+        start = int(end.timestamp()) // seconds * seconds
+        buckets[datetime.fromtimestamp(start, UTC).isoformat()].append(row)
+        if row.get("error_code") or row["outcome"] != "success":
+            errors[row.get("error_code") or row["outcome"]] += 1
+    stages = _stages(stage for group in details.values() for stage in group)
+    return {
+        "totals": _metrics(items, _RUN_TOTALS),
+        "bucket_seconds": seconds,
+        "buckets": [
+            dict(start=start, runs=len(rows), **_metrics(rows, _RUN_TOTALS))
+            for start, rows in sorted(buckets.items())
+        ],
+        "errors": dict(errors.most_common()),
+        "stages": sorted(stages, key=lambda item: -(item["total_ms"] or 0)),
+    }
 
 
 def _root_fields(data):
@@ -115,6 +144,7 @@ def report(
     limit=100,
     trace_id=None,
     correlation_id=None,
+    correlations=None,
     protocol=None,
     entry_id=None,
     outcome=None,
@@ -123,6 +153,7 @@ def report(
     config_revision=None,
     min_ms=None,
     list_runs=False,
+    overview=False,
     sort=None,
     by_protocol=False,
     by_revision=False,
@@ -131,16 +162,19 @@ def report(
     until=None,
 ):
     """只用根 Span 筛选、排序和统计公开运行。相同关联 ID 取最近结束的一条。"""
-    empty = [] if trace_id or correlation_id else _summary([])
+
+    def unavailable(store):
+        if list_runs or overview:
+            return {"store": store, "items": [], "has_more": False}
+        return [] if trace_id or correlation_id else _summary([])
+
     if not path.exists():
-        return {"store": "missing", "items": [], "has_more": False} if list_runs else empty
+        return unavailable("missing")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         if not db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agno_spans'"
         ).fetchone():
-            return (
-                {"store": "uninitialized", "items": [], "has_more": False} if list_runs else empty
-            )
+            return unavailable("uninitialized")
         if correlation_id:
             match = db.execute(
                 "SELECT trace_id FROM agno_spans WHERE parent_span_id IS NULL "
@@ -168,9 +202,22 @@ def report(
                     start_time=start,
                 )
                 result.append(item)
+            root = next((row for row in result if row["parent_span_id"] is None), None)
+            if root:
+                start = datetime.fromisoformat(root["start_time"])
+                for row in result:
+                    # 普通 Workflow 的步骤可能到整次结束时才汇报，不能用汇报时间推断并行。
+                    if "duration_ms" in row and (
+                        row["name"] != "workflow.step.finished" or row.get("step_id")
+                    ):
+                        delta = datetime.fromisoformat(row["start_time"]) - start
+                        row["offset_ms"] = round(delta.total_seconds() * 1000, 3)
             return result
         query = "SELECT trace_id, attributes, end_time FROM agno_spans WHERE parent_span_id IS NULL"
         params = []
+        if correlations is not None:
+            query += " AND json_extract(attributes, '$.correlation_id') IN (SELECT value FROM json_each(?))"
+            params.append(json.dumps(correlations))
         for key, value in (
             ("protocol", protocol),
             ("entry_id", entry_id),
@@ -194,17 +241,17 @@ def report(
         order = "end_time DESC, trace_id DESC"
         if sort == "slowest":
             order = "json_extract(attributes, '$.duration_ms') DESC, " + order
-        rows = db.execute(query + f" ORDER BY {order} LIMIT ?", [*params, limit + int(list_runs)])
+        rows = db.execute(query + f" ORDER BY {order} LIMIT ?", [*params, limit + 1])
+        items = [
+            dict(_root_fields(data), trace_id=trace, end_time=end) for trace, data, end in rows
+        ]
+        page = {"store": "ready", "items": items[:limit], "has_more": len(items) > limit}
         if list_runs:
-            items = [
-                dict(_root_fields(data), trace_id=trace, end_time=end) for trace, data, end in rows
-            ]
-            return {"store": "ready", "items": items[:limit], "has_more": len(items) > limit}
-        roots = [(trace, _root_fields(data)) for trace, data, _ in rows]
-        details = None
-        if by_stage and roots:
+            return page
+        roots = [(row["trace_id"], row) for row in page["items"]]
+        details = defaultdict(list)
+        if (by_stage or overview) and roots:
             # 先筛选根运行，再一次取齐它们的阶段。并行阶段、工具和步骤都不计入根用量。
-            details = defaultdict(list)
             ids = [trace for trace, _ in roots]
             spans = db.execute(
                 "SELECT trace_id, name, attributes FROM agno_spans WHERE parent_span_id IS NOT NULL "
@@ -214,12 +261,20 @@ def report(
             for trace, name, data in spans:
                 if name in _STAGE_FIELDS:
                     details[trace].append((name, public_fields(json.loads(data))))
-        return _summary(
+        summary = _summary(
             roots,
             by_protocol=by_protocol or bool(protocol),
             by_revision=by_revision,
-            details=details,
+            details=details if by_stage else None,
         )
+        if correlations is not None:
+            requested = set(correlations)
+            summary["requested"] = len(requested)
+            summary["matched"] = len(
+                requested.intersection(row.get("correlation_id") for _, row in roots)
+            )
+            summary["has_more"] = page["has_more"]
+        return summary | page | _overview(page["items"], details) if overview else summary
 
 
 def _utc_time(value: str) -> str:
@@ -242,11 +297,16 @@ def main(argv=None):
     query.add_argument("--limit", type=int, default=100, help="根运行条数，默认 100，最多 1000")
     query.add_argument("--trace-id", type=str.lower, help="查询 32 位十六进制追踪 ID")
     query.add_argument("--correlation-id", help="查询关联 ID 对应的最近一次运行")
-    parser.add_argument("--list", dest="list_runs", action="store_true", help="列出根运行及追踪 ID")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--list", dest="list_runs", action="store_true", help="列出根运行及追踪 ID")
+    mode.add_argument(
+        "--overview", action="store_true", help="按时间、入口、阶段和错误汇总同一批根运行"
+    )
     parser.add_argument(
         "--sort", choices=["recent", "slowest"], help="列表按最近结束（默认）或耗时降序"
     )
     parser.add_argument("--entry-id", help="精确匹配入口 ID")
+    parser.add_argument("--correlations", nargs="+", help="只统计给定的一组请求 ID")
     parser.add_argument(
         "--protocol", choices=["json", "agui", "events", "native"], help="只选指定协议"
     )
@@ -271,6 +331,8 @@ def main(argv=None):
         parser.error("追踪 ID 格式不正确")
     if args.correlation_id is not None and not CORRELATION_ID.fullmatch(args.correlation_id):
         parser.error("关联 ID 格式不正确")
+    if args.correlations and not all(CORRELATION_ID.fullmatch(key) for key in args.correlations):
+        parser.error("批次关联 ID 格式不正确")
     grouping = args.by_protocol or args.by_stage or args.by_revision
     if args.sort and not args.list_runs:
         parser.error("--sort 只能用于 --list")
@@ -278,6 +340,7 @@ def main(argv=None):
         parser.error("--list 不能与汇总分组同时使用")
     if args.trace_id or args.correlation_id:
         filters = (
+            args.correlations,
             args.entry_id,
             args.protocol,
             args.outcome,
@@ -288,7 +351,12 @@ def main(argv=None):
             args.since,
             args.until,
         )
-        if args.list_runs or grouping or any(value is not None for value in filters):
+        if (
+            args.list_runs
+            or args.overview
+            or grouping
+            or any(value is not None for value in filters)
+        ):
             parser.error("列表、分组和筛选不能与单次运行查询同时使用")
     if args.since and args.until and args.since >= args.until:
         parser.error("--since 必须早于 --until")

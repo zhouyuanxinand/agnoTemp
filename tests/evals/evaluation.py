@@ -2,8 +2,10 @@
 
 import json
 import re
+import sys
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from hashlib import sha256
 from http.client import HTTPException
 from itertools import islice
 from pathlib import Path
@@ -83,6 +85,7 @@ def evaluate(
     verify_delivery: Callable[[Callable, str, dict], bool | None] | None = None,
     concurrency: int = 1,
     run_timeout: int = 10,
+    report_json: bool = False,
 ) -> None:
     """每条用例只执行一次。启用并发前须确保用例和交付检查互相独立。"""
     if not 1 <= concurrency <= MAX_CONCURRENCY or not 1 <= run_timeout <= 3600:
@@ -92,6 +95,7 @@ def evaluate(
     if entry_id not in entries:
         raise RuntimeError(f"未注册入口 {entry_id}")
     path = entries[entry_id]["json_path"]
+    diagnostics = sys.stderr if report_json else sys.stdout
 
     def execute(case):
         # 等不到响应头时也能按客户端生成的标识联查服务日志。
@@ -105,7 +109,10 @@ def evaluate(
             reason = f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
             if isinstance(exc, HTTPError):
                 exc.close()
-            print(f"{case['id']} · JSON 未确认 · {reason} · correlation_id={request_id}")
+            print(
+                f"{case['id']} · JSON 未确认 · {reason} · correlation_id={request_id}",
+                file=diagnostics,
+            )
             if isinstance(exc, ValueError):
                 raise RuntimeError("未收到有效 JSON，请核对服务日志。") from None
             raise
@@ -120,7 +127,7 @@ def evaluate(
             except Exception as exc:
                 # 使用方的异常可能包含文件内容或私有地址。结果未知时停止，不重发任务。
                 line = f"{case['id']} · 交付检查异常 · {type(exc).__name__}"
-                print(f"{line} · correlation_id={request_id}")
+                print(f"{line} · correlation_id={request_id}", file=diagnostics)
                 raise RuntimeError(line) from None
             finished = perf_counter()
         status = "通过" if accepted is True else "失败" if accepted is False else "未验证"
@@ -132,14 +139,24 @@ def evaluate(
             )
         if re.fullmatch(r"[a-f0-9]{32}", correlation):
             line += f" · correlation_id={correlation}"
-        return case["id"], accepted, started, finished, line
+        record = {
+            "id": case["id"],
+            "passed": accepted,
+            "duration_ms": round((finished - started) * 1000, 2),
+            "correlation_id": request_id if correlation == request_id else None,
+        }
+        return case["id"], accepted, started, finished, record if report_json else line
 
     not_passed = []
     unverified = 0
     passed_ms = []
+    records = []
     batch_start, batch_end = float("inf"), 0.0
-    for key, accepted, started, finished, line in _run_cases(cases, execute, concurrency):
-        print(line)
+    for key, accepted, started, finished, detail in _run_cases(cases, execute, concurrency):
+        if report_json:
+            records.append(detail)
+        else:
+            print(detail)
         batch_start = min(batch_start, started)
         batch_end = max(batch_end, finished)
         if accepted is True:
@@ -152,10 +169,34 @@ def evaluate(
     seconds = batch_end - batch_start
     throughput = f"{len(passed_ms) / seconds:.3f} 次/秒" if seconds > 0 else "无"
     latency = f"{median(passed_ms):.1f} ms" if passed_ms else "无"
-    print(
-        f"{scope} · 通过 {len(passed_ms)}/{len(cases)} · 失败 {len(not_passed) - unverified}"
-        f" · 未验证 {unverified} · 批次 {seconds * 1000:.1f} ms · 通过用例中位数 {latency}"
-        f" · 并发上限 {concurrency} · 有效吞吐量 {throughput}"
-    )
+    if report_json:
+        dataset = json.dumps(cases, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        print(
+            json.dumps(
+                {
+                    "entry_id": entry_id,
+                    "dataset_sha256": sha256(dataset.encode()).hexdigest(),
+                    "delivery_checked": verify_delivery is not None,
+                    "concurrency": concurrency,
+                    "run_timeout": run_timeout,
+                    "passed": len(passed_ms),
+                    "failed": len(not_passed) - unverified,
+                    "unverified": unverified,
+                    "batch_ms": round(seconds * 1000, 2),
+                    "passed_median_ms": round(median(passed_ms), 2) if passed_ms else None,
+                    "passed_per_second": (
+                        round(len(passed_ms) / seconds, 3) if seconds > 0 else None
+                    ),
+                    "cases": sorted(records, key=lambda row: row["id"]),
+                },
+                ensure_ascii=False,
+            )
+        )
+    else:
+        print(
+            f"{scope} · 通过 {len(passed_ms)}/{len(cases)} · 失败 {len(not_passed) - unverified}"
+            f" · 未验证 {unverified} · 批次 {seconds * 1000:.1f} ms · 通过用例中位数 {latency}"
+            f" · 并发上限 {concurrency} · 有效吞吐量 {throughput}"
+        )
     if not_passed:
         raise RuntimeError("评测失败 · " + ", ".join(not_passed))

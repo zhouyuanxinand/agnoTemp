@@ -36,11 +36,11 @@ git rev-parse --show-toplevel
 git status --short --untracked-files=all
 ```
 
-Linux 或 macOS 解压后如丢失可执行权限，先执行 `chmod +x .githooks/pre-commit build_.sh deploy/entrypoint.sh`。按[测试工作包说明](tests/README.md)审阅并启用钩子。确认文件清单中只有源码、文档和示例配置后再暂存。以下命令也会为 Windows 首次建库记录脚本的可执行权限。
+Linux 或 macOS 解压后如丢失可执行权限，先执行 `chmod +x .githooks/pre-commit .githooks/pre-push build_.sh deploy/entrypoint.sh`。按[测试工作包说明](tests/README.md)审阅并启用钩子。确认文件清单中只有源码、文档和示例配置后再暂存。以下命令也会为 Windows 首次建库记录脚本的可执行权限。
 
 ```sh
 git add -- .
-git update-index --chmod=+x .githooks/pre-commit build_.sh deploy/entrypoint.sh
+git update-index --chmod=+x .githooks/pre-commit build_.sh deploy/entrypoint.sh .githooks/pre-push
 git diff --cached --check
 git diff --cached --stat
 ```
@@ -48,6 +48,8 @@ git diff --cached --stat
 确认检查通过且没有真实配置、凭据或构建产物后，执行 `git commit -m "Initial project"`。本地练习不需要配置远端。
 
 </details>
+
+每次新克隆或初始化后，先[审阅并启用 Git 钩子](tests/README.md#新克隆启用保护)。未配置其他钩子时执行 `git config --local core.hooksPath .githooks`，再运行 `uv run python scripts/check_artifacts.py`。本机日志、追踪数据库、私有配置与密钥不上传 GitHub。推送前的钩子会检查待推送历史，最新提交已删除的文件也可能还在前面的提交里。
 
 使用 Codex 开发时，打开 `git rev-parse --show-toplevel` 输出的项目根目录，新建会话并[核对三个开发技能](#开发助手技能)。
 
@@ -149,7 +151,7 @@ agnoTemp/
 ├── .agents/skills/     Codex 项目技能
 ├── documents/          选型指南、开发手册、日志规范与 Docker 打包准则
 ├── .codex/             Codex 写入前检查
-├── .githooks/          Git 提交前检查
+├── .githooks/          Git 提交前与推送前检查
 ├── .github/workflows/  测试边界、开发包、依赖一致性和关键路径回归
 ├── .forgejo/workflows/ 自建仓库的等价回归（Gitea/Forgejo Actions）
 ├── AGENTS.md           跨端协作规范
@@ -261,13 +263,15 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 
 展开[运行诊断](documents/日志与可观测性规范.md#调试台运行诊断)核对连接、耗时、运行结果和错误码。「复制诊断」只包含本次运行的元数据。用请求 ID（`X-Correlation-ID`）查找请求，用运行 ID（`X-Run-ID`）核对 `run.finished`。步骤流按 `stepId` 区分同名步骤。流式请求即使返回 HTTP 200，也要确认完成事件与输出校验。
 
-日志记录耗时、用量和调用次数。Team 委派和并行步骤共用请求时限，各组件分别限制工具调用次数。排查同名工具时，在 DEBUG 日志或本机追踪中按 `component_id` 和 `tool_name` 核对调用方。
+后端以 UTF-8 JSON Lines 记录每个请求和模型延迟，同一请求用 `correlation_id` 联查，异步任务另有 `task_id`。应用日志写入 `/opt/logs/{appname}/{yyyy-MM-dd}-{序号}.log`，按 UTC 日期或单文件 20 MiB 切分，每天从 0 开始。Compose 默认映射到 `backend/logs/app/`。Team 委派和并行步骤共用请求时限，各组件分别限制工具调用次数。排查同名工具时，在 DEBUG 日志或本机追踪中按 `component_id` 和 `tool_name` 核对调用方。
+
+在所选 `backend/app/config/<环境>.env` 设置独立的 `AGENT_TRACE_API_KEY`，按需开启 `AGENT_LOG_VIEWER_ENABLED=true` 和 `AGENT_TRACE_OVERVIEW_ENABLED=true`。重启后在「追踪查看」按日期、请求 ID 查[原始日志与调用时间轴](documents/日志与可观测性规范.md#追踪查看页)。两项查看默认关闭，均无需开启正文采集。
 
 注册公开入口后，开发和测试环境默认开启[元数据追踪](documents/日志与可观测性规范.md#本机追踪与查询)，生产环境默认关闭。`AGENT_TRACE_ENABLED` 控制总开关，`AGENT_TRACE_SAMPLE_RATE` 按运行采样，取值 0 到 1，默认 1。总开关关闭、采样率为 0 或未注册入口时不建库。
 
 没有请求 ID 时，在 `backend/` 执行 `uv run --locked python -m app.core.trace_report --profile dev --list --sort slowest --limit 5`，用返回的 `trace_id` [定位具体环节](documents/日志与可观测性规范.md#本机追踪与查询)。同一服务版本有多个部署时，可用 `AGENT_REVISION` 和 `AGENT_CONFIG_REVISION` [标记构建与配置](documents/日志与可观测性规范.md#版本对照)。
 
-[内容级追踪](documents/日志与可观测性规范.md#内容级追踪)需要额外设置 `AGENT_CONTENT_TRACE_ENABLED=true`。正文写入 `backend/logs/traces/<环境>-content.db`，可用 `AGENT_TRACE_DB_URL` 改为 PostgreSQL。只有单独设置 `AGENT_TRACE_API_KEY` 才开放网页和接口查询。令牌可查看该库中的全部记录，须限制分发和数据保留期。
+[内容级追踪](documents/日志与可观测性规范.md#内容级追踪)需要额外设置 `AGENT_CONTENT_TRACE_ENABLED=true`。正文写入 `backend/logs/traces/<环境>-content.db`，可用 `AGENT_TRACE_DB_URL` 改为 PostgreSQL。只有单独设置 `AGENT_TRACE_API_KEY` 才开放正文查询。令牌可查看该库中的全部记录，须限制分发和数据保留期。
 
 在 `service.ready` 核对 `trace_enabled`（元数据）和 `content_trace_enabled`（内容）。按请求 ID 找到 `run.finished` 确认最终结果。调用树保留中间错误，恢复成功的运行仍计为成功。
 
@@ -314,7 +318,7 @@ ID 以小写字母开头，单词由小写字母或数字组成，用单个下�
 | --- | --- | --- |
 | 健康检查、空注册表、鉴权 | `backend` | `uv run --locked pytest -q tests/test_http.py` |
 | 单次运行控制、标识和取消 | `backend` | `uv run --locked pytest -q tests/test_control.py` |
-| 请求关联、日志脱敏和本机追踪 | `backend` | `uv run --locked pytest -q tests/test_observability.py tests/test_tracing.py tests/test_content_tracing.py` |
+| 请求关联、日志脱敏和本机追踪 | `backend` | `uv run --locked pytest -q tests/test_observability.py tests/test_diagnostics.py tests/test_tracing.py tests/test_content_tracing.py` |
 | 修改 Agent 命名或注册 | `backend` | `uv run --locked pytest -q tests/test_agent.py tests/test_registry.py` |
 | Team、Workflow 和组合调用 | `backend` | `uv run --locked pytest -q tests/test_composition.py` |
 | 工具、技能与执行时限 | `backend` | `uv run --locked pytest -q tests/test_capabilities.py tests/test_harness.py` |

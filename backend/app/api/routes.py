@@ -56,8 +56,12 @@ def api_router(settings: Settings, registry: list[Entry]) -> APIRouter:
     async def catalog(response: Response) -> list[CatalogItem]:
         """按注册顺序返回调试台所需的公开入口，不暴露内部模型与凭据。"""
         response.headers["Cache-Control"] = "no-store"
+        if settings.show_logs:
+            response.headers["X-Log-Viewer"] = "bearer"
         if items:
             response.headers["X-Run-Control"] = "cancel-v1"
+            if settings.show_overview:
+                response.headers["X-Trace-Overview"] = "bearer"
             if settings.collect_content and settings.trace_api_key:
                 response.headers["X-Trace-Viewer"] = "bearer"
             features = ["keepalive"]

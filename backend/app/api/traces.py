@@ -3,16 +3,26 @@
 import asyncio
 import logging
 import re
+import sqlite3
+from datetime import UTC, date, datetime
 from functools import wraps
+from typing import Annotated
 
 from agno.db.base import BaseDb
 from agno.os.routers.traces import get_traces_router
 from agno.os.settings import AgnoAPISettings
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.core.observability import CORRELATION_ID, log_event
+from app.core.config import Settings
+from app.core.log_files import read_logs
+from app.core.observability import CORRELATION_ID, is_application_log, log_event, project
+from app.core.trace_report import report
 from app.core.tracing import check_store_errors, find_trace, flush_content
+
+OVERVIEW = "/api/v1/traces/overview"
+TIMELINE = "/api/v1/traces/timeline"
+LOGS = "/api/v1/traces/logs"
 
 
 def _require_store(request: Request) -> None:
@@ -28,6 +38,84 @@ def _not_found(detail: str) -> HTTPException:
 def _unavailable(exc: Exception) -> HTTPException:
     log_event("tracing.query_failed", level=logging.WARNING, error_type=type(exc).__name__)
     return HTTPException(503, "追踪存储暂时不可用")
+
+
+def diagnostics_router(settings: Settings, *, has_entries: bool) -> APIRouter:
+    """独立于内容库的同源只读查询。同步 I/O 由 FastAPI 放在线程池执行。"""
+    router = APIRouter(tags=["运行诊断"])
+
+    def metadata(request: Request, **filters):
+        tracer = getattr(request.app.state, "run_tracer", None)
+        if tracer is None:
+            raise HTTPException(503, "元数据追踪暂时不可用")
+        try:
+            # 用户刚完成运行就可能点开诊断。只在显式查看时提交已结束的批次。
+            if not tracer.span_processor.force_flush(timeout_millis=1000):
+                raise HTTPException(503, "元数据追踪尚未写入")
+            return report(settings.trace_file, **filters)
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError) as exc:
+            raise _unavailable(exc) from None
+
+    if has_entries and settings.show_overview:
+
+        @router.get(OVERVIEW)
+        def overview(
+            request: Request,
+            limit: int = Query(100, ge=1, le=500),
+            entry_id: str | None = None,
+            since: datetime | None = None,
+            until: datetime | None = None,
+        ):
+            if any(t and t.tzinfo is None for t in (since, until)) or (
+                since and until and since >= until
+            ):
+                raise HTTPException(422, "请提供带时区的有效起止时间")
+            return metadata(
+                request,
+                overview=True,
+                limit=limit,
+                entry_id=entry_id,
+                since=since.astimezone(UTC).isoformat() if since else None,
+                until=until.astimezone(UTC).isoformat() if until else None,
+            )
+
+        @router.get(TIMELINE)
+        def timeline(
+            request: Request, trace_id: str | None = None, correlation_id: str | None = None
+        ):
+            if (
+                (trace_id is None) == (correlation_id is None)
+                or (trace_id is not None and not re.fullmatch(r"[a-f0-9]{32}", trace_id))
+                or (correlation_id is not None and not CORRELATION_ID.fullmatch(correlation_id))
+            ):
+                raise HTTPException(422, "请提供一个有效的追踪 ID 或请求 ID")
+            rows = metadata(request, trace_id=trace_id, correlation_id=correlation_id)
+            if not rows:
+                raise _not_found("尚无该请求的元数据追踪")
+            return rows
+
+    if settings.show_logs:
+
+        @router.get(LOGS)
+        def logs(
+            day: Annotated[date | None, Query(alias="date")] = None,
+            correlation_id: str | None = None,
+            cursor: str | None = Query(None, pattern=r"^[0-9]{1,9}-[0-9]{1,10}$"),
+        ):
+            if correlation_id is not None and not CORRELATION_ID.fullmatch(correlation_id):
+                raise HTTPException(422, "请求 ID 格式无效")
+            try:
+                return read_logs(
+                    settings.log_root / project["name"],
+                    day or datetime.now(UTC).date(),
+                    correlation_id=correlation_id,
+                    cursor=cursor,
+                    allowed=is_application_log,
+                )
+            except OSError:
+                raise HTTPException(503, "日志文件暂时不可读") from None
+
+    return router
 
 
 def _guarded(endpoint, *, flush: bool):

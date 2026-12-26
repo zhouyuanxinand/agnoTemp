@@ -21,7 +21,23 @@ Dockerfile text eol=lf
 .nvmrc text eol=lf
 *.conf text eol=lf
 *.env.example text eol=lf
-backend/app/config/*.local.* export-ignore
+# Private files must stay off the remote and out of source archives.
+logs/** local-only export-ignore
+backend/logs/** local-only export-ignore
+frontend/logs/** local-only export-ignore
+*.[lL][oO][gG] local-only export-ignore
+*.[lL][oO][gG].* local-only export-ignore
+*.db local-only export-ignore
+*.db-* local-only export-ignore
+*.sqlite* local-only export-ignore
+*.[eE][nN][vV]* local-only export-ignore
+backend/app/config/dev.env.example -local-only -export-ignore
+backend/app/config/test.env.example -local-only -export-ignore
+backend/app/config/prod.env.example -local-only -export-ignore
+frontend/.env.example -local-only -export-ignore
+*.local.* local-only export-ignore
+*.key local-only export-ignore
+*.pem local-only export-ignore
 frontend/**/secrets/** export-ignore
 *.md text eol=lf
 backend/app/skills/*/** export-ignore

@@ -44,9 +44,9 @@ def begin_run(request: Request, component, agui_id: str | None = None) -> Active
             or not RUN_ID.fullmatch(ids[0])
             or (agui_id is not None and agui_id != ids[0])
             or ids[0] == context.correlation_id
-            or sha256(ids[0].encode()).digest() == context.bearer_digest
+            or sha256(ids[0].encode()).digest() in context.credential_digests
             or not key
-            or key == context.bearer_digest
+            or key in context.credential_digests
         ):
             raise HTTPException(422, "运行标识或控制凭证无效")
     run_id = ids[0] if ids else agui_id or uuid4().hex

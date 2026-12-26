@@ -30,6 +30,8 @@
 
 命令行汇总标为“仅 JSON”。每条从发出 POST 前计到读完并核对响应，批次从第一条开始计到最后一条核验结束，排除健康检查和清单查询。通过用例报告耗时中位数，没有通过项时显示“无”。有效吞吐量按通过数除以批次秒数计算，失败和未验证都消耗批次时间。[联查请求](../documents/日志与可观测性规范.md#本机追踪与查询)时仅显示 32 位小写十六进制标识。
 
+加 `--report-json` 输出单个 JSON 对象，包含规范化合成用例的 `dataset_sha256`、计时、通过情况和请求 ID，不含输入、预期或实测正文。回传 ID 不匹配时留空。用例断言失败仍输出批次报告并以非零码退出，网络或交付检查异常中断时不生成完整报告。
+
 ## 最终交付验收
 
 先确认谁用什么方式接收成果，为每个必验项选取独立证据。运行成功只证明入口完成了约定的执行。涉及外部结果时，以使用方能观察到的最终状态判定。[Anthropic 的 Agent 评测方法](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents)
@@ -61,6 +63,8 @@ JSON 就是最终成果时直接使用 `eval`。有额外必验项且响应可�
 ## 端到端 Benchmark
 
 复杂任务、迁移或有性能指标时使用。先冻结输入、验收规则、预算和计时终点。新旧版本复用同一批用例，按用例 ID 配对，隔离每次运行的状态。保留成功样例和能复现已知问题的反例。[火山引擎 AgentKit 评测](https://docs.volcengine.com/docs/agentkit/whatisareview?lang=zh)
+
+需要按追踪验证修复时，先从异常表现抽取条件，独立编写 `tests/evals/<入口ID>.jsonl` 合成用例与预期。比较 `--report-json` 输出中的用例指纹、并发、时限、交付范围与通过情况。按[本机追踪](../documents/日志与可观测性规范.md#本机追踪与查询)用 `--overview --correlations` 筛选同一批请求，再按 `--by-revision` 对照延迟、用量和错误。先核对 `matched`、`has_more` 与模型计量覆盖率。评测输出只留在本机。
 
 | 记录项 | 比较口径 |
 | --- | --- |
@@ -118,6 +122,7 @@ GitHub、Forgejo 和本机共用 [CI 用例清单](ci.py)。[工作流测试](go
 工作流使用 Ubuntu、Git、Python 3.13、uv、Node.js 22 和 pnpm。从项目根目录用 Bash 执行。Windows 可用 Git Bash。若本机 Python 版本不同，在以 `python -X utf8` 开头的命令前加 `uv run`，由根目录 `.python-version` 选择 3.13。
 
 ```sh
+python -X utf8 scripts/check_artifacts.py
 python -X utf8 scripts/check_boundaries.py --no-dialog
 python -X utf8 -m tests ci governance
 python -X utf8 -m tests ci archive
@@ -156,7 +161,7 @@ uv run python scripts/check_env.py --require-docker
 uv run --project backend --locked python -X utf8 -m tests check tests.scaffold.test_delivery.DeliveryTest.test_handbook_deployment
 ```
 
-完整演练只在临时副本登记手册中的四个入口，使用独立端口。依次验证 Vite 代理、接口与 React 联调、串行与并发 JSONL 评测、响应头与日志及 SQLite 追踪联查、按协议分组的阶段汇总。记录入口清单与 multipart 基线，再附加[追踪编排](../deploy/compose.tracing.yaml)构建独立 Compose 项目，对比两端契约并核对入口和分块缓存策略、网关与应用日志的关联、413 拒绝记录、部署页面及容器退出码 0。部署阶段通过 Compose 标准输入启用内容追踪和一次性查看令牌。采样率固定为 1。浏览器按请求 ID 打开每个入口首条样例的 JSON 和流式追踪，展开输入输出并对照样例检查正文和结果字段。结束时清理本次副本、容器、网络与项目镜像。演练使用内置 `local` 模型，不复制本机密钥。日常 CI 只运行上面的定向检查。
+完整演练只在临时副本登记手册中的四个入口，使用独立端口。依次验证 Vite 代理、接口与 React 联调、串行与并发 JSONL 评测、响应头与日志及 SQLite 追踪联查、按协议分组的阶段汇总。记录入口清单与 multipart 基线，再附加[追踪编排](../deploy/compose.tracing.yaml)构建独立 Compose 项目，对比两端契约并核对入口和分块缓存策略、网关与应用日志的关联、413 拒绝记录、部署页面及容器退出码 0。部署阶段通过 Compose 标准输入启用日志、元数据、内容查看和一次性查看令牌。采样率固定为 1。浏览器按请求 ID 打开每个入口首条样例的 JSON 和流式追踪，验证时间轴、原始 JSON 行和已授权的输入输出。停止后核对宿主机的应用日志、文件名和凭据隔离。结束时清理本次副本、容器、网络与项目镜像。演练使用内置 `local` 模型，不复制本机密钥。日常 CI 只运行上面的定向检查。
 
 部署阶段失败时，先看失败步骤和原始异常。清理前会查询容器状态和退出码，并从最近 80 行日志中倒序提取 `service.start_failed` 或 `run.finished` 对应的首个已知[内部错误码](../documents/日志与可观测性规范.md)。只输出错误码，不回显日志原文。诊断命令失败时保留原始失败，清理失败时另行提示项目名。需要保留现场时，按[手动部署步骤](../documents/Agent开发操作手册.md#容器部署)复现。
 
@@ -187,7 +192,7 @@ uv run --project backend --locked python -X utf8 -m tests check tests.scaffold.t
 
 `smoke` 和 `platform` 校验首尾运行 ID。AG-UI 还须回传本次线程 ID，消息按 `messageId` 开始、传递分片并结束。清单声明 `step-id` 时，每个 Workflow 步骤都必须有标识。所有步骤结束后只能发送一条最终结果。收到 `RUN_ERROR`、跨运行事件、重复或缺失边界时验收失败。
 
-`platform --check-page` 串行执行组件联调和浏览器用例。浏览器打开目标端口的 `/home/index.html`，检查 320 和 390 像素宽度下的页面溢出，并对每条样例用两种协议核对请求路径、预览、JSON 和流式完成事件。每次运行还会核对请求头、响应头和诊断查询命令中的关联 ID。浏览器从「运行诊断」打开[追踪查看页](../documents/日志与可观测性规范.md#追踪查看页)，核对 320 像素宽度。默认要求未开放追踪查询。仅在使用合成数据的本机服务已显式开放查询时，将服务采样率设为 1，再按[部署验收](../documents/Agent开发操作手册.md#开启追踪查看时的部署验收)给验收进程设置 `AGENT_TEST_TRACE_KEY`，值为临时查看令牌，用后清除。清单声明、OpenAPI 路由与预期必须一致，已启用时按入口核对首条样例的两次追踪，正文经映射时填写 `traceInput`。未启用时只提示如何配置，不发起追踪查询。该检查不读取元数据追踪库。目标设备上的布局和键盘体验仍需人工确认。
+`platform --check-page` 串行执行组件联调和浏览器用例。浏览器打开目标端口的 `/home/index.html`，检查 320 和 390 像素宽度下的页面溢出，并对每条样例用两种协议核对请求路径、预览、JSON 和流式完成事件。每次运行还会核对请求头、响应头和诊断查询命令中的关联 ID。浏览器从「运行诊断」打开[追踪查看页](../documents/日志与可观测性规范.md#追踪查看页)，核对 320 像素宽度。默认要求未开放追踪查询。仅在使用合成数据的本机服务已显式开放查询时，将服务采样率设为 1，再按[部署验收](../documents/Agent开发操作手册.md#开启追踪查看时的部署验收)给验收进程设置 `AGENT_TEST_TRACE_KEY`，值为临时查看令牌，用后清除。清单声明、OpenAPI 路由与预期必须一致，按实际权限核对首条样例两种协议的时间轴、日志与内容，正文经映射时填写 `traceInput`。未启用时只提示如何配置，不发起追踪查询。浏览器只通过同源只读接口查询。目标设备上的布局和键盘体验仍需人工确认。
 
 已注册入口的浏览器用例按入口 ID、协议和样例序号报告“提交至预览核验”耗时。计时包含 Playwright 点击、等待和可见内容检查，不含后续切换标签、诊断检查或下载后使用。复用同一请求，空项目没有运行读数。
 
@@ -236,13 +241,14 @@ uv run python -m tests migration --port 18777 --compare release1 --get /api/v1/c
 
 ### 新克隆启用保护
 
-Git 2.36 及以上可用 `git hook run`。新克隆需自行启用本地钩子；`scripts/check_env.py` 按 Git 实际生效的 `pre-commit` 路径和文件可执行性给出提示。自定义目录请核对是否已接入边界检查。最终用 `git hook run pre-commit` 确认。需要阻止不合格的提交合并时，在仓库规则中将 `boundaries` 和 `starter` 设为必需检查。
+Git 2.36 及以上可用 `git hook run`。新克隆需自行启用本地钩子。`scripts/check_env.py` 按 Git 实际生效的 `pre-commit` 路径及两个钩子的可执行性给出提示。自定义目录请核对是否已接入边界检查。最终用 `git hook run pre-commit` 确认。需要阻止不合格的提交合并时，在仓库规则中将 `boundaries` 和 `starter` 设为必需检查。
 
-先审阅 [Git 钩子](../.githooks/pre-commit)、[Codex 钩子定义](../.codex/hooks.json)、[写入检查](../scripts/codex_boundary.py)和[边界检查](../scripts/check_boundaries.py)。确认 uv 可用，检查机器上是否已有 Git 钩子配置和本地 `.git/hooks/pre-commit`。
+先审阅 [提交前检查](../.githooks/pre-commit)、[推送前检查](../.githooks/pre-push)、[本机文件规则](../scripts/check_artifacts.py)、[Codex 钩子定义](../.codex/hooks.json)、[写入检查](../scripts/codex_boundary.py)和[边界检查](../scripts/check_boundaries.py)。确认 uv 可用，检查机器上是否已有 Git 钩子配置和本地 `.git/hooks/pre-commit`、`.git/hooks/pre-push`。
 
 ```sh
 git config --show-origin --get core.hooksPath
 git rev-parse --git-path hooks/pre-commit
+git rev-parse --git-path hooks/pre-push
 ```
 
 仅当服务根目录就是 Git 仓库根目录、第一条无输出且第二条指向的位置没有现有钩子时执行下列命令。子目录服务使用[多项目仓库](#多项目仓库)的做法。
@@ -250,19 +256,25 @@ git rev-parse --git-path hooks/pre-commit
 ```sh
 git config --local core.hooksPath .githooks
 git hook run pre-commit
+uv run python scripts/check_artifacts.py
 uv run python scripts/check_boundaries.py --no-dialog
 ```
 
-已有钩子时保留原配置，把 `uv run python -X utf8 scripts/check_boundaries.py --staged` 接入原有提交前流程，并传递非零退出码。提交前流程和远端检查的范围见[本地复现 GitHub Actions](#本地复现-github-actions)。
+[忽略规则](../.gitignore)负责常规添加。[归档规则](../.gitattributes)用 `local-only` 标记本机路径并以 `export-ignore` 排除源码 ZIP。包括项目日志目录、日志分片、SQLite 追踪文件与旁文件、私有环境文件和密钥文件。允许仓库指定的空值示例。`pre-commit` 检查新增和修改的暂存路径，`pre-push` 按 Git 传入的引用检查待推送历史，覆盖先添加后删除。创建新分支时排除该远端已有的跟踪分支历史。首次推送到空库时完整检查。CI 复查当前索引，无法撤回已上传的内容。检查按路径生效，提交前仍需人工核对差异，避免把密钥粘贴到普通源码。
+
+若误暂存本机文件，先用 `git restore --staged -- <文件>` 撤销暂存并保留工作区原件。已有跟踪记录时单独核对，不能仅靠忽略规则。发现待推送历史含私有数据时停止推送，按团队流程处理问题提交。不要跳过钩子。
+
+已有钩子时保留原配置，把 `scripts/check_artifacts.py --staged` 和 `scripts/check_boundaries.py --staged` 接入提交前流程。推送前把 Git 的引用更新列表从标准输入传给 `scripts/check_artifacts.py --push "$1"`，`$1` 为 Git 传入的远端名，保留每一步非零退出码。
 
 使用 Codex CLI 时，在可信 Git 工作区打开 `/hooks`，审阅并信任本仓库的 `PreToolUse` 定义。新定义或变更后需再次审阅。详见 [Codex Hooks](https://developers.openai.com/codex/hooks/)。未信任时钩子不会执行，Harness 仍必须遵守[根规范](../AGENTS.md)的事前确认规则。
 
 ### 多项目仓库
 
-在服务目录执行 `git rev-parse --show-prefix`。非空表示当前服务在仓库子目录中。保留父仓库已有的 `core.hooksPath`，从仓库根把下面第二条命令接入已有的提交前流程，传递非零退出码。路径换成实际服务目录。第一条用于单独检查工作区。
+在服务目录执行 `git rev-parse --show-prefix`。非空表示当前服务在仓库子目录中。保留父仓库已有的 `core.hooksPath`，从仓库根把下面两条带 `--staged` 的命令接入已有的提交前流程，传递非零退出码。路径换成实际服务目录。第一条用于单独检查工作区。
 
 ```sh
 uv run --quiet --directory "services/my-service" python -X utf8 scripts/check_boundaries.py --no-dialog
+uv run --quiet --directory "services/my-service" python -X utf8 scripts/check_artifacts.py --staged
 uv run --quiet --directory "services/my-service" python -X utf8 scripts/check_boundaries.py --staged
 ```
 

@@ -246,6 +246,7 @@ async def test_compatible_model_spans_keep_tokens_but_not_the_key(options, monke
     content = json.dumps({"value": "结构化结果"})
 
     def respond(request):
+        assert request.headers["X-Correlation-ID"] == "model-01"
         return httpx.Response(
             200,
             json={
