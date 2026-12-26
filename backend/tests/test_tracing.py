@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import sqlite3
 from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from datetime import timedelta, timezone
@@ -504,6 +505,19 @@ async def test_concurrent_json_and_failed_stream_are_separate(options, monkeypat
     assert (root["outcome"], root["correlation_id"]) == ("error", "req-b")
     assert "private-" not in json.dumps(spans)
     assert report(settings.trace_file, trace_id="0" * 32) == []
+    failures = report(
+        settings.trace_file, list_runs=True, outcome="error", error_code="OUTPUT_VALIDATION_FAILED"
+    )
+    [failed] = failures["items"]
+    assert failures["store"] == "ready" and not failures["has_more"]
+    assert failed["trace_id"] == root["trace_id"] and failed["correlation_id"] == "req-b"
+    assert "private-" not in json.dumps(failures) and "revision" not in failed
+    [untagged] = report(settings.trace_file, by_revision=True)["entries"]
+    assert untagged["version"] == failed["version"] == rows["req-b"]["version"]
+    assert untagged["revision"] is untagged["config_revision"] is None
+    assert (
+        report(settings.trace_file, outcome="success", error_code=failed["error_code"])["runs"] == 0
+    )
     assert sha256(settings.trace_file.read_bytes()).digest() == digest
 
 
@@ -578,18 +592,86 @@ async def test_report_filters_roots_before_limit(options, monkeypatch, service_l
     assert sha256(path.read_bytes()).digest() == digest
 
 
+async def test_list_slow_runs_and_compare_revisions(options, monkeypatch, service_logs, capsys):
+    for revision in ("build-1", "build-2"):
+        settings = options(AGENT_REVISION=revision, AGENT_CONFIG_REVISION="cfg.2")
+        async with client_for(settings, monkeypatch) as client:
+            response = await client.post("/api/probe", json={"text": "private-text"})
+            assert response.status_code == 200
+    for event in ("service.ready", "http.request.completed", "run.finished"):
+        first, last = service_logs(event)
+        assert first["version"] == last["version"]
+        assert (first["revision"], last["revision"]) == ("build-1", "build-2")
+        assert first["config_revision"] == last["config_revision"] == "cfg.2"
+
+    path = settings.trace_file
+    # 让旧请求稳定慢于新请求，同时验证列表不会直接返回原始属性。
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "UPDATE agno_spans SET attributes=json_set(attributes, '$.duration_ms', "
+            "CASE trace_id WHEN ? THEN 500 ELSE 10 END, '$.input', 'private-input') "
+            "WHERE parent_span_id IS NULL",
+            (first["trace_id"],),
+        )
+    monkeypatch.setattr(trace_report, "APP_DIR", path.parents[2] / "app")
+    capsys.readouterr()
+
+    def query(*args):
+        trace_report.main(["--profile", "dev", *args])
+        output = capsys.readouterr().out
+        assert "private-" not in output
+        return json.loads(output)
+
+    recent = query("--list", "--limit", "1")
+    assert recent["has_more"] and recent["items"][0]["trace_id"] == last["trace_id"]
+    slow = query("--list", "--sort", "slowest", "--entry-id", "probe", "--limit", "1")
+    [item] = slow["items"]
+    assert slow["has_more"] and item["duration_ms"] == 500
+    assert item["trace_id"] == first["trace_id"] and item["end_time"]
+    assert item["revision"] == "build-1" and item["config_revision"] == "cfg.2"
+    assert query("--list", "--min-ms", "500", "--limit", "1")["items"] == [item]
+    assert query("--list", "--revision", "build-1", "--limit", "1")["items"] == [item]
+    assert query("--list", "--config-revision", "cfg.1") == {
+        "store": "ready",
+        "items": [],
+        "has_more": False,
+    }
+    groups = query("--by-revision", "--by-stage")["entries"]
+    assert [(g["revision"], g["p95_ms"]) for g in groups] == [("build-1", 500), ("build-2", 10)]
+    assert all(g["config_revision"] == "cfg.2" and g["stages"][0]["calls"] == 1 for g in groups)
+    assert query("--entry-id", "unknown")["runs"] == 0
+    [root] = [s for s in query("--trace-id", item["trace_id"]) if not s["parent_span_id"]]
+    assert root["revision"] == "build-1" and root["correlation_id"] == item["correlation_id"]
+
+
 def test_report_cli_is_read_only_without_traces(options, monkeypatch, capsys):
     path = options().trace_file
     monkeypatch.setattr(trace_report, "APP_DIR", path.parents[2] / "app")
     trace_report.main(["--profile", "dev"])
     assert json.loads(capsys.readouterr().out) == {"runs": 0, "entries": []}
+    trace_report.main(["--profile", "dev", "--list"])
+    assert json.loads(capsys.readouterr().out) == {
+        "store": "missing",
+        "items": [],
+        "has_more": False,
+    }
     assert not path.parent.exists()
+    path.parent.mkdir(parents=True)
+    path.touch()
+    assert trace_report.report(path, list_runs=True)["store"] == "uninitialized"
+    assert path.read_bytes() == b""
     for args in (
         ["--limit", "0"],
         ["--limit", "1001"],
         ["--trace-id", "not-a-trace"],
         ["--correlation-id", "a b"],
         ["--protocol", "unknown"],
+        ["--min-ms", "-1"],
+        ["--min-ms", "nan"],
+        ["--sort", "slowest"],
+        ["--list", "--by-stage"],
+        ["--list", "--correlation-id", "req-1"],
+        ["--trace-id", "a" * 32, "--revision", "build-1"],
         ["--since", "2026-01-01T10:00:00"],
         ["--until", "not-a-date"],
         ["--since", "2026-01-01T08:00:00+08:00", "--until", "2026-01-01T00:00:00Z"],

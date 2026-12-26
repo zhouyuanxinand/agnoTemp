@@ -3,6 +3,7 @@ import { Unauthorized } from './client'
 
 // 追踪响应来自 Agno 的查询接口，先按约定校验，再交给页面。
 const traceId = z.string().regex(/^[a-f0-9]{32}$/)
+const revision = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional()
 const instant = z.string().datetime({ offset: true })
 const status = z.enum(['OK', 'ERROR', 'UNSET']).catch('UNSET')
 // 输入输出约定为文本，接口会省略空值。出现其他类型时按 JSON 展示，不丢弃内容。
@@ -80,6 +81,8 @@ export type TraceDetail = z.infer<typeof traceDetailSchema>
 // 平台并入追踪记录的用量、标识和运行结果。未上报的分项保持为空，不按 0 处理。
 export const traceUsageSchema = z.object({
   trace_id: traceId,
+  revision,
+  config_revision: revision,
   correlation_id: z.string().regex(/^[a-zA-Z0-9._-]{1,64}$/).optional(),
   run_id: z.string().optional(),
   entry_id: z.string().optional(),

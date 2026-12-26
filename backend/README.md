@@ -131,6 +131,8 @@ OpenAI 兼容模式通过 Agno `OpenAILike` 调用 `POST /chat/completions`，�
 
 设置 `AGENT_LOG_LEVEL=DEBUG` 可查看模型、工具和步骤明细。开发与测试环境默认开启元数据追踪。生产环境按需在所选 `.env` 设置 `AGENT_TRACE_ENABLED=true` 并重启。在 `backend/` 运行 `uv run --locked python -m app.core.trace_report` 查看最近 100 次已采样运行。追加 `--by-protocol --by-stage` 按协议查看[各阶段耗时与模型用量](../documents/日志与可观测性规范.md#本机追踪与查询)，或单独使用 `--correlation-id=请求关联ID` 查看一次运行。
 
+追加 `--list --outcome error` 查失败记录，或用 `--list --sort slowest` 查最慢的运行。用 `--trace-id` 复查明细。可选的 `AGENT_REVISION` 和 `AGENT_CONFIG_REVISION` 随当前应用写入生命周期日志、请求日志和公开运行的根 Span。用 `--by-revision` 做[版本对照](../documents/日志与可观测性规范.md#版本对照)，未标记的版本保持未知。
+
 [追踪模块](app/core/tracing.py)为每次公开运行生成 Trace ID，元数据和内容级记录按同一 ID 采样。`service.ready` 的 `trace_enabled` 和 `content_trace_enabled` 分别表示元数据与内容采集状态。执行器在校验和统计完成后写入根环节，按 `run.finished` 区分最终结果和中间环节错误。空注册表、总开关关闭或采样率为 0 时不建库。服务使用独立 Provider，检测到宿主的全局 Provider 或 Agno 插桩时停用本服务的内容采集，不替换或卸载宿主组件。详见[日志与可观测性规范](../documents/日志与可观测性规范.md)和[存储回归用例](tests/test_tracing.py)。
 
 在总开关开启时，设置 `AGENT_CONTENT_TRACE_ENABLED=true` 才会启用[内容级追踪](../documents/日志与可观测性规范.md#内容级追踪)，保存提示词、模型输出和工具入参与结果。锁定的 OpenInference Agno 插桩为 Agent、Team、Workflow、模型和工具生成带输入输出的 Span。设置独立的 `AGENT_TRACE_API_KEY` 后，由[追踪接口](app/api/traces.py)沿用 Agno 的 `GET /traces`、`GET /traces/{trace_id}` 和 `GET /trace_session_stats` 路径提供查询，另有 `GET /api/v1/traces/lookup` 和 `GET /api/v1/traces/usage` 返回并入的运行指标。设置 `AGENT_TRACE_DB_URL` 时写入 PostgreSQL，否则写入 `logs/traces/<环境>-content.db`。平台在导出前剔除已配置的凭据。内容库连接失败、表结构不兼容或宿主已有插桩时，已开放的查询接口返回 503，其余接口照常可用，见[内容级追踪用例](tests/test_content_tracing.py)。

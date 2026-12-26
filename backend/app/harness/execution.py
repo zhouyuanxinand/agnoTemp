@@ -275,6 +275,7 @@ async def observe_run(component, kwargs):
     }
     if context:
         fields["provider"] = context.provider
+        fields.update(context.revisions)
     span = start_run(fields)
     log_event("run.started", **fields)
     started = perf_counter()

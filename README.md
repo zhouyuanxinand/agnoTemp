@@ -168,7 +168,7 @@ agnoTemp/
 | 技能 | 使用时机 |
 | --- | --- |
 | [agno-architecture](.agents/skills/agno-architecture/SKILL.md) | 分析 PRD，提出方案、验收标准和成本风险，等待用户确认 |
-| [agno-entry-development](.agents/skills/agno-entry-development/SKILL.md) | 确认后接入 Agent、Team 或 Workflow，联调并验证最终效果 |
+| [agno-entry-development](.agents/skills/agno-entry-development/SKILL.md) | 只读排查已有运行的慢请求、失败与版本差异。确认方案后接入 Agent、Team 或 Workflow，联调并验证最终效果 |
 | [agno-frontend-design](.agents/skills/agno-frontend-design/SKILL.md) | 确认后设计 React 与 Ant Design 6 页面，按契约展示运行与交付状态 |
 
 首次练习在临时副本中核对[技能识别](documents/Agent开发操作手册.md#验证-codex-项目技能)，再直接提交 PRD，省略技能名。按[选型确认](documents/Agent开发操作手册.md#先确认架构)检查实际读取记录。只补充需求时继续分析，用户明确确认后再按范围开发。
@@ -264,6 +264,8 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 日志记录耗时、用量和调用次数。Team 委派和并行步骤共用请求时限，各组件分别限制工具调用次数。排查同名工具时，在 DEBUG 日志或本机追踪中按 `component_id` 和 `tool_name` 核对调用方。
 
 注册公开入口后，开发和测试环境默认开启[元数据追踪](documents/日志与可观测性规范.md#本机追踪与查询)，生产环境默认关闭。`AGENT_TRACE_ENABLED` 控制总开关，`AGENT_TRACE_SAMPLE_RATE` 按运行采样，取值 0 到 1，默认 1。总开关关闭、采样率为 0 或未注册入口时不建库。
+
+没有请求 ID 时，在 `backend/` 执行 `uv run --locked python -m app.core.trace_report --profile dev --list --sort slowest --limit 5`，用返回的 `trace_id` [定位具体环节](documents/日志与可观测性规范.md#本机追踪与查询)。同一服务版本有多个部署时，可用 `AGENT_REVISION` 和 `AGENT_CONFIG_REVISION` [标记构建与配置](documents/日志与可观测性规范.md#版本对照)。
 
 [内容级追踪](documents/日志与可观测性规范.md#内容级追踪)需要额外设置 `AGENT_CONTENT_TRACE_ENABLED=true`。正文写入 `backend/logs/traces/<环境>-content.db`，可用 `AGENT_TRACE_DB_URL` 改为 PostgreSQL。只有单独设置 `AGENT_TRACE_API_KEY` 才开放网页和接口查询。令牌可查看该库中的全部记录，须限制分发和数据保留期。
 

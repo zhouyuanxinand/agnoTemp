@@ -7,7 +7,7 @@ import sys
 import tomllib
 from contextlib import suppress
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import TYPE_CHECKING, TextIO
@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, TextIO
 from agno.utils.log import agent_logger, team_logger, workflow_logger
 from opentelemetry.trace import Span, Tracer, get_current_span
 
-from .config import APP_DIR
+from .config import APP_DIR, REVISION_PATTERN
 
 if TYPE_CHECKING:
     from app.api.control import ActiveRun
@@ -28,7 +28,7 @@ _LOG_FIELDS = frozenset(
     "component_id model_id model_calls metered_calls cache_read_tokens reasoning_tokens "
     "ttft_ms tool_name tool_calls tool_errors "
     "step_id step_name workflow_steps step_errors trace_enabled content_trace_enabled "
-    "trace_sample_rate trace_backend".split()
+    "trace_sample_rate trace_backend revision config_revision".split()
 )
 RUN_ID = re.compile(r"[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
 with (APP_DIR.parent / "pyproject.toml").open("rb") as manifest:
@@ -47,6 +47,7 @@ class RequestContext:
     run: "ActiveRun | None" = None
     run_trace_id: int | None = None
     content_tracing: bool = False
+    revisions: dict[str, str] = field(default_factory=dict)
 
 
 request_context = ContextVar[RequestContext | None]("request_context", default=None)
@@ -126,6 +127,10 @@ def public_fields(fields: dict) -> dict:
     for key, value in fields.items():
         if key not in _LOG_FIELDS:
             continue
+        if key in {"revision", "config_revision"} and not (
+            isinstance(value, str) and re.fullmatch(REVISION_PATTERN, value)
+        ):
+            continue
         if key == "gateway_id" and not (
             isinstance(value, str) and re.fullmatch(r"[a-f0-9]{32}", value)
         ):
@@ -164,6 +169,7 @@ def _serialize(event: str, level: int, *, event_span: Span | None = None, **fiel
     }
     if context:
         data["correlation_id"] = context.correlation_id
+        data.update(context.revisions)
     current = event_span or (context.run_span if context else None) or get_current_span()
     span = current.get_span_context()
     if span.is_valid:

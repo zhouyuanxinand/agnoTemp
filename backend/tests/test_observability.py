@@ -136,7 +136,7 @@ def test_busy_port_never_reports_ready(settings, monkeypatch, service_logs):
     monkeypatch.setattr(registry, "ENTRIES", ())
     with socket.create_server(("127.0.0.1", 0)) as busy:
         port = busy.getsockname()[1]
-        options = settings.model_copy(update={"port": port, "log_level": "INFO"})
+        options = settings.model_copy(update={"port": port, "log_level": "INFO", "revision": "r1"})
         monkeypatch.setattr(config, "load_settings", lambda: options)
         with pytest.raises(SystemExit) as failure:
             runpy.run_module("app.main", run_name="__main__")
@@ -145,6 +145,7 @@ def test_busy_port_never_reports_ready(settings, monkeypatch, service_logs):
     assert not service_logs("service.listening")
     [row] = service_logs("service.start_failed")
     assert (row["port"], row["error_code"]) == (port, "PORT_IN_USE")
+    assert row["revision"] == "r1"
 
 
 def test_standalone_factory_scrubs_child_diagnostics(monkeypatch):

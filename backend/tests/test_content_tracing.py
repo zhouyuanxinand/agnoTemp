@@ -157,7 +157,7 @@ def flatten(tree):
 
 
 async def test_content_trace_keeps_tool_io_and_usage(options, monkeypatch, service_logs):
-    settings = options()
+    settings = options(AGENT_REVISION="build-1", AGENT_CONFIG_REVISION="cfg.2")
     async with running(settings, monkeypatch, tool_team(lookup, [])) as (_, client):
         reply = await client.post(
             "/api/group",
@@ -169,6 +169,7 @@ async def test_content_trace_keeps_tool_io_and_usage(options, monkeypatch, servi
         assert found.status_code == 200
         usage = found.json()
         assert usage["trace_id"] and usage["run_id"]
+        assert (usage["revision"], usage["config_revision"]) == ("build-1", "cfg.2")
         assert usage["entry_id"] == "group" and usage["correlation_id"] == "content-01"
         assert (usage["input_tokens"], usage["output_tokens"], usage["model_calls"]) == (16, 8, 8)
         assert (usage["tool_calls"], usage["tool_errors"]) == (3, 1)

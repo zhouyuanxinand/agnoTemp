@@ -70,6 +70,7 @@ class RequestMiddleware:
         self.key = settings.api_key
         self.environment = settings.profile
         self.provider = settings.model_provider
+        self.revisions = settings.revisions
         self.log_health_checks = settings.log_health_checks
         # 暂停查看时仍须从关联 ID 中排除已配置的令牌。
         self.trace_key = settings.trace_api_key
@@ -137,6 +138,7 @@ class RequestMiddleware:
             getattr(state, "run_tracer", None),
             bearer_digest=sha256(bearer.encode()).digest() if bearer else None,
             content_tracing=getattr(state, "trace_store", None) is not None,
+            revisions=self.revisions,
         )
         token = request_context.set(context)
         started = perf_counter()

@@ -3,7 +3,7 @@
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
 import yaml
@@ -13,6 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, model_val
 from .profile import select_profile
 
 APP_DIR = Path(__file__).resolve().parents[1]
+REVISION_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+Revision = Annotated[str, Field(pattern=REVISION_PATTERN)]
 _OPENAI_FIELDS = {
     "base_url": "openai_base_url",
     "model": "openai_model",
@@ -21,6 +23,8 @@ _OPENAI_FIELDS = {
 }
 _PROTECTED = {
     "profile",
+    "revision",
+    "config_revision",
     "trace_file",
     "content_trace_file",
     "api_key",
@@ -34,6 +38,8 @@ _PROTECTED = {
 _OVERRIDES = {
     "AGENT_HOST": "host",
     "AGENT_PORT": "port",
+    "AGENT_REVISION": "revision",
+    "AGENT_CONFIG_REVISION": "config_revision",
     "AGENT_LOG_LEVEL": "log_level",
     "AGENT_LOG_HEALTH_CHECKS": "log_health_checks",
     "AGENT_TRACE_ENABLED": "trace_enabled",
@@ -70,6 +76,8 @@ class Settings(BaseModel):
     profile: Literal["dev", "test", "prod"]
     host: str = Field(min_length=1)
     port: int = Field(ge=1, le=65535)
+    revision: Revision | None = None
+    config_revision: Revision | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"]
     log_health_checks: bool
     trace_enabled: bool
@@ -98,11 +106,20 @@ class Settings(BaseModel):
     api_key: SecretStr | None = Field(default=None, repr=False)
 
     @property
+    def revisions(self) -> dict[str, str]:
+        """只使用部署方显式声明的公开标签，不读取 Git 或计算私有配置摘要。"""
+        labels = {"revision": self.revision, "config_revision": self.config_revision}
+        return {key: value for key, value in labels.items() if value is not None}
+
+    @property
     def collect_content(self) -> bool:
         return self.trace_enabled and self.content_trace_enabled and self.trace_sample_rate > 0
 
     @model_validator(mode="after")
     def check_model(self) -> Self:
+        for secret in (self.api_key, self.trace_api_key, self.azure_api_key, self.openai_api_key):
+            if secret and secret.get_secret_value() in self.revisions.values():
+                raise ValueError("公开版本标签不能复用服务令牌、追踪令牌或模型密钥")
         for name, key in (
             ("AGENT_API_KEY", self.api_key),
             ("AGENT_TRACE_API_KEY", self.trace_api_key),

@@ -239,7 +239,7 @@ kbd { border: 1px solid var(--line); padding: 2px 5px; border-radius: 5px; backg
 .trace-usage dt { color: var(--muted); font-size: 12px; }
 .trace-usage dd { font-weight: 600; font-variant-numeric: tabular-nums; }
 .trace-ids { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--muted); font-size: 12px; }
-.trace-ids .trace { font-family: var(--mono); }
+.trace-ids .trace { font-family: var(--mono); overflow-wrap: anywhere; }
 .trace-outcome { margin: 0; color: #b42318; font-size: 13px; }
 .trace-outcome code { font-family: var(--mono); }
 .trace-io { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }

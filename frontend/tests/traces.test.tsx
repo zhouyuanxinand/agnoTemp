@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installLayoutMocks } from './dom'
+import { traceUsageSchema } from '../src/api/traces'
 import { App } from '../src/app/App'
 
 vi.mock('../src/features/agents', () => ({ agents: [] }))
@@ -82,7 +83,7 @@ function tracing(options: { list?: number | 'invalid'; usage?: false | 401 | 503
       if (options.usage === false) return Response.json({}, { status: 404, headers: { 'X-Error-Code': 'TRACE_NOT_FOUND' } })
       if (options.usage === 'invalid') return Response.json({ trace_id: 'private-broken' })
       if (options.usage) return Response.json({}, { status: options.usage })
-      return Response.json(usage)
+      return Response.json({ ...usage, revision: 'c'.repeat(64), config_revision: 'cfg.2' })
     }
     if (url === '/api/v1/traces/lookup?correlation_id=trace-01') return Response.json(usage)
     if (url.startsWith('/api/v1/traces/lookup?')) {
@@ -111,6 +112,11 @@ async function openTraces(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('追踪查看页', () => {
+  it('拒绝携带路径或超长文本的版本标签', () => {
+    expect(traceUsageSchema.safeParse({ ...usage, revision: 'private/build' }).success).toBe(false)
+    expect(traceUsageSchema.safeParse({ ...usage, config_revision: 'x'.repeat(65) }).success).toBe(false)
+  })
+
   it('切换视图不打断运行调试，列表分页并带时间范围查询', async () => {
     tracing()
     const user = await setup()
@@ -157,6 +163,8 @@ describe('追踪查看页', () => {
     const detail = within(view).getByRole('region', { name: '追踪详情' })
     expect(detail.textContent).toContain('trace-01')
     expect(detail.textContent).toContain('run-1')
+    expect(detail.textContent).toContain('构建版本 ' + 'c'.repeat(64))
+    expect(detail.textContent).toContain('配置版本 cfg.2')
     expect(within(detail).getByText('本次运行的输入与输出').closest('details')?.open).toBe(false)
     const structure = within(detail).getByText('lookup')
     await user.click(structure)
@@ -390,6 +398,8 @@ describe('追踪查看页', () => {
     expect(await within(detail).findByText(/运行结果：出错/)).toBeTruthy()
     const outcome = within(detail).getByRole('status')
     expect(outcome.textContent).toBe('运行结果：出错 · OUTPUT_VALIDATION_FAILED（ValidationError）')
+    expect(detail.textContent).not.toContain('构建版本')
+    expect(detail.textContent).not.toContain('配置版本')
     expect((within(detail).getByText('总耗时').closest('div') as HTMLElement).textContent).toContain('42 ms')
     // 平台追加的结果环节按名称标注，不显示内部类型。
     expect(within(detail).getByText('结果')).toBeTruthy()

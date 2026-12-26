@@ -272,7 +272,13 @@ function TraceBrowser({ token, hidden, lookup, lock }: Props & {
   const rows = useMemo(() => detail.trace && flatten(detail.trace.tree), [detail.trace])
   const node = rows?.find(({ node }) => node.id === nodeId)?.node
   const trace = detail.trace
-  const runId = trace?.run_id ?? detail.usage?.run_id
+  const identifiers = [
+    ['追踪 ID', trace?.trace_id, trace?.trace_id.slice(0, 12)],
+    ['请求 ID', detail.usage?.correlation_id],
+    ['运行 ID', trace?.run_id ?? detail.usage?.run_id],
+    ['构建版本', detail.usage?.revision],
+    ['配置版本', detail.usage?.config_revision],
+  ] as const
 
   return (
     <main className="frame workspace traces" hidden={hidden} aria-label="追踪查看">
@@ -356,9 +362,9 @@ function TraceBrowser({ token, hidden, lookup, lock }: Props & {
                     </p>
                   )}
                   <p className="trace-ids">
-                    <span>追踪 ID <Typography.Text className="trace" copyable={{ text: trace.trace_id }}>{trace.trace_id.slice(0, 12)}</Typography.Text></span>
-                    {detail.usage?.correlation_id && <span>请求 ID <Typography.Text className="trace" copyable={{ text: detail.usage.correlation_id }}>{detail.usage.correlation_id}</Typography.Text></span>}
-                    {runId && <span>运行 ID <Typography.Text className="trace" copyable={{ text: runId }}>{runId}</Typography.Text></span>}
+                    {identifiers.map(([label, value, display]) => value && (
+                      <span key={label}>{label} <Typography.Text className="trace" copyable={{ text: value }}>{display ?? value}</Typography.Text></span>
+                    ))}
                   </p>
                 </header>
                 <details className="trace-io">

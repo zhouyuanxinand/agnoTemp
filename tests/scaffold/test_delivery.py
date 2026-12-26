@@ -306,6 +306,13 @@ class DeliveryTest(HandbookFiles):
             ),
             "无法通过关联 ID 将成功日志与追踪对应",
         )
+        runs = trace_report(
+            "--list", "--entry-id", "first_line", "--protocol", "json", "--limit", "1"
+        )
+        [recent] = runs["items"]
+        self.assertEqual(
+            (recent["correlation_id"], recent["trace_id"]), (correlation, matched[0]["trace_id"])
+        )
         summary = trace_report("--limit", "20", "--by-protocol", "--by-stage")
         [entry] = [
             row
@@ -315,7 +322,7 @@ class DeliveryTest(HandbookFiles):
         [model] = [row for row in entry["stages"] if row["name"] == "model.finished"]
         self.assertEqual(model["calls"], entry["model_calls"])
         self.assertIsNone(model["input_tokens"])
-        print("通过 · 响应头、运行日志、本机追踪和阶段汇总一致", flush=True)
+        print("通过 · 响应头、运行日志、运行列表、本机追踪和阶段汇总一致", flush=True)
 
     def check_gateway(self, port: int):
         supplied = uuid4().hex
@@ -348,6 +355,8 @@ class DeliveryTest(HandbookFiles):
         trace_key = uuid4().hex
         env = local_env(AGENT_HTTP_PORT=str(port))
         environment = {
+            "AGENT_REVISION": "handbook-build",
+            "AGENT_CONFIG_REVISION": "handbook-config",
             "AGENT_TRACE_ENABLED": "true",
             "AGENT_CONTENT_TRACE_ENABLED": "true",
             "AGENT_TRACE_SAMPLE_RATE": "1",
@@ -405,6 +414,10 @@ class DeliveryTest(HandbookFiles):
             compose("stop")
             output = compose("logs", "--no-color", "--no-log-prefix", "agent", capture=True)
             rows = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+            for name in ("service.listening", "service.ready", "run.finished"):
+                event = next(row for row in rows if row["event"] == name)
+                self.assertEqual(event["revision"], environment["AGENT_REVISION"])
+                self.assertEqual(event["config_revision"], environment["AGENT_CONFIG_REVISION"])
             linked = {
                 row["event"]
                 for row in rows

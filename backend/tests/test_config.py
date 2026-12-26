@@ -23,6 +23,7 @@ def test_default_config_is_relative_to_code(tmp_path, monkeypatch, config_root):
     assert settings.model_provider == "local"
     assert settings.port == 7777
     assert settings.api_key is None
+    assert settings.revisions == {}
     assert settings.run_timeout_seconds is None
     assert settings.log_health_checks is False
     # 默认仅开启元数据追踪。
@@ -31,6 +32,25 @@ def test_default_config_is_relative_to_code(tmp_path, monkeypatch, config_root):
     assert not settings.content_trace_enabled and settings.trace_api_key is None
     assert settings.trace_sample_rate == 1
     assert settings.trace_file == config_root.parent / "logs/traces/dev.db"
+
+
+def test_revision_labels_are_optional_public_metadata(app_dir):
+    (app_dir / "config/dev.env").write_text(
+        "AGENT_REVISION=build-1\nAGENT_CONFIG_REVISION=cfg.2\n", encoding="utf-8"
+    )
+    assert load_settings(app_dir, {"AGENT_REVISION": "ab12cd34"}).revisions == {
+        "revision": "ab12cd34",
+        "config_revision": "cfg.2",
+    }
+    for env in (
+        {"AGENT_REVISION": "private/path"},
+        {"AGENT_CONFIG_REVISION": "x" * 65},
+        {"AGENT_API_KEY": "build-1"},
+        {"AGENT_TRACE_API_KEY": "cfg.2"},
+    ):
+        with pytest.raises(ValidationError) as failure:
+            load_settings(app_dir, env)
+        assert next(iter(env.values())) not in str(failure.value)
 
 
 def test_observability_defaults_must_come_from_shared_config(app_dir):

@@ -57,7 +57,11 @@ def create_app(settings: Settings) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        fields = {"environment": settings.profile, "provider": settings.model_provider}
+        fields = {
+            "environment": settings.profile,
+            "provider": settings.model_provider,
+            **settings.revisions,
+        }
         log_event("service.starting", **fields)
         try:
             if settings.profile == "prod":

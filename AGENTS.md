@@ -17,7 +17,7 @@
 使用当前仓库 `.agents/skills/` 的项目技能。按以下条件读取对应的 `SKILL.md`，只展开与任务相关的参考资料。
 
 - 新 PRD、技术方案或重大变更先用[需求分析与架构选型](.agents/skills/agno-architecture/SKILL.md)。本轮只分析，给出建议并请求确认后停下。即使材料同时涉及前后端，也等用户确认后再使用开发技能。
-- 方案确认后，新增或修改 Agent、Team、Workflow 公开入口时使用[入口开发与联调](.agents/skills/agno-entry-development/SKILL.md)。
+- 排查已有运行的慢请求、失败、超时、用量或版本差异时，使用[入口开发与运行排障](.agents/skills/agno-entry-development/SKILL.md)。由助手在授权范围内自主选择和交叉核对脱敏证据。只读排障无需重新选型。方案确认后新增或修改 Agent、Team、Workflow 公开入口也使用此技能。
 - 涉及组件选型、页面设计或定制结果展示时使用[前端选型与视觉规范](.agents/skills/agno-frontend-design/SKILL.md)。跨端开发同时使用两项相关技能，仅后端改动跳过前端技能。
 
 使用开发技能时遵守本项目的方案确认、测试隔离与发布授权规则。Agno 运行时技能单独放在 [backend/app/skills/](backend/app/skills/)，由组件显式绑定。

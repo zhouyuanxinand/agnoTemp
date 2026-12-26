@@ -24,10 +24,11 @@ _HINTS = {
 }
 
 logging.basicConfig(format="%(message)s", stream=sys.stdout)
-settings = None
+service_fields = {"environment": "unknown"}
 stage = "INITIALIZATION_FAILED"
 try:
     settings = load_settings()
+    service_fields = {"environment": settings.profile, **settings.revisions}
     logging.getLogger().setLevel(settings.log_level)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
@@ -44,9 +45,9 @@ except Exception as exc:
     log_event(
         "service.start_failed",
         level=logging.ERROR,
-        environment=settings.profile if settings else "unknown",
         error_code=code,
         error_type=type(exc).__name__,
+        **service_fields,
     )
     # 解析器和业务工厂抛出的异常可能包含整行配置，不能交给启动器打印。
     raise RuntimeError(f"服务初始化失败 [{code}]，{_HINTS[code]}") from None
@@ -72,12 +73,12 @@ if __name__ == "__main__":
         log_event(
             "service.start_failed",
             level=logging.ERROR,
-            environment=settings.profile,
             port=settings.port,
             error_code=code,
             error_type=type(exc).__name__,
+            **service_fields,
         )
         raise SystemExit(f"服务监听失败 [{code}]，请检查地址和端口 {settings.port}") from None
     with listener:
-        log_event("service.listening", environment=settings.profile, port=settings.port)
+        log_event("service.listening", port=settings.port, **service_fields)
         uvicorn.Server(config).run(sockets=[listener])

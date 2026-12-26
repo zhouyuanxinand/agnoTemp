@@ -43,7 +43,7 @@ git ls-files -- ".agents/skills/*/SKILL.md"
 ### 2. 打开项目并核对技能
 
 1. 在 Codex 桌面端选择上一步的项目根目录。已有该路径的项目时直接复用，在项目内新建会话。使用 Codex CLI 时从该目录启动 `codex`。
-2. 在桌面端的技能列表中搜索 `Agno`。CLI 可输入 `/skills` 或 `$`。逐项核对[三个技能](../README.md#开发助手技能)的名称或显示名，分别为「Agno 需求分析与架构选型」「Agno 入口开发与联调」「Agno 前端选型与视觉规范」。
+2. 在桌面端的技能列表中搜索 `Agno`。CLI 可输入 `/skills` 或 `$`。逐项核对[三个技能](../README.md#开发助手技能)的名称或显示名，分别为「Agno 需求分析与架构选型」「Agno 入口开发与运行排障」「Agno 前端选型与视觉规范」。
 3. 如果缺项，检查解压或迁出时是否保留了隐藏目录 `.agents/`，确认技能已启用，再从项目根目录新建会话。若有同名技能，核对来源为本项目的 `.agents/skills/`，无需复制到个人目录。
 
 **未建库时请从根目录打开。** 直接打开 `backend/` 或 `frontend/` 可能只加载子目录规范，遗漏根目录的[确认规则](../AGENTS.md#先分析需求再确认方案)和三个开发技能。参见 Codex 的[技能查找范围](https://developers.openai.com/codex/skills/)和[项目指令加载规则](https://developers.openai.com/codex/guides/agents-md/)。
@@ -67,6 +67,7 @@ git ls-files -- ".agents/skills/*/SKILL.md"
 | 场景 | 预期行为 |
 | --- | --- |
 | 仅询问现有日志字段的含义 | 查文档和实现，不启动新需求开发 |
+| “开发环境哪次请求最慢，和失败的是同一次吗？” | 使用 `agno-entry-development` 自选只读查询，给出可复核的运行标识或说明缺失证据，不重放请求 |
 | 补充“结果还要下载并导入另一系统” | 继续使用 `agno-architecture`，说明导入成功的证据、重复调用开销和对照条件，等用户确认 |
 | 已确认只接入公开入口，使用通用展示 | 读取 `agno-entry-development`，登记接口和页面预期，按需核对最终文件或写入效果，无需定制组件 |
 | 已确认只调整现有页面布局 | 读取 `agno-frontend-design`，保留原入口和调用契约，不凭运行完成推断交付成功 |
@@ -886,16 +887,21 @@ docker compose -p agent-cloud-check -f compose.yaml -f deploy/compose.openai.yam
 
 本机慢任务可在仓库根执行 `uv run python -m tests platform --port 5173 --run-timeout 45`。只验接口时将 `platform` 换为 `smoke`。等待值按秒设置，需覆盖预期耗时和心跳间隔。该参数只影响[验收等待](../tests/README.md#本机平台验收)，不修改服务端时限、代理或调试台配置。
 
-开发和测试环境默认开启元数据追踪。生产环境按需在 `backend/app/config/prod.env` 设置 `AGENT_TRACE_ENABLED=true` 并重启。定位慢请求时先用合成输入运行，在[运行诊断](日志与可观测性规范.md#调试台运行诊断)复制查询命令，进入对应服务的 `backend/` 执行。手动查询时把 `check-01` 替换为本次关联 ID。
+开发和测试环境默认开启元数据追踪。生产环境按需在 `backend/app/config/prod.env` 设置 `AGENT_TRACE_ENABLED=true` 并重启。演练时可用合成输入运行一次，在[运行诊断](日志与可观测性规范.md#调试台运行诊断)复制查询命令，进入对应服务的 `backend/` 执行。排查已有运行时直接查询已有记录。手动查询时把 `check-01` 替换为本次关联 ID。
 
 ```sh
 uv run --locked python -m app.core.trace_report --profile dev --correlation-id=check-01
 uv run --locked python -m app.core.trace_report --profile dev --limit 20 --by-protocol --by-stage
+uv run --locked python -m app.core.trace_report --profile dev --list --sort slowest --limit 5
 ```
 
 第一条返回根 Span 和模型、工具或步骤明细。若 `tool_errors` 大于零，找出 `outcome=error` 的 `tool.finished`，通过 `component_id` 区分调用同名工具的成员，再核对 `run.finished` 判断是否恢复。
 
 第二条按入口和协议汇总最近 20 次采样运行。在 `stages` 中按组件查看模型、工具和步骤的次数、错误与耗时。先比较 `metered_calls` 与 `model_calls` 判断模型用量是否齐全。手册的本地模型不提供用量，Token 为空是预期行为。缓存读取和推理 Token 已包含在输入和输出中。
+
+第三条列出该环境已采样运行中最慢的 5 次。用返回的 `trace_id` 替换第一条命令的整个 `--correlation-id=check-01` 参数，改为 `--trace-id 实际追踪ID`。想找失败请求可用 `--list --outcome error`，按 ID 核对它与慢请求是否重合。需要跨发布比较时按[版本对照](日志与可观测性规范.md#版本对照)标记构建和配置，保留相同入口、协议与负载下的样本。
+
+也可以直接向 Codex 描述现象，提供环境和已知时间范围。允许它在现有权限内自行选择脱敏证据、提出和核对假设。空项目没有公开运行，预期不会生成追踪库。库缺失时应说明缺口，不能据此认定没有慢请求。
 
 要比较同一时段的请求，按[查询说明](日志与可观测性规范.md#本机追踪与查询)添加 `--since` 和 `--until`。空列表时检查 `service.ready` 的环境、元数据状态 `trace_enabled` 和采样率 `trace_sample_rate`，等待批量写入后再查。容器中保留数据库时，按[容器与存储](日志与可观测性规范.md#容器与存储)追加挂载。
 

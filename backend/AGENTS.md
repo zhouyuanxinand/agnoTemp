@@ -4,7 +4,7 @@
 
 ## 选择与装配入口
 
-新增或调整公开入口时，按[入口开发与联调](../.agents/skills/agno-entry-development/SKILL.md)核对契约、注册和验收。`skill_names` 仅指向本工程 `app/skills/` 下的运行时技能。
+排查已有运行时，按[入口开发与运行排障](../.agents/skills/agno-entry-development/SKILL.md)自主选择可用的日志和追踪证据。新增或调整公开入口时，用同一技能核对契约、注册和验收。`skill_names` 仅指向本工程 `app/skills/` 下的运行时技能。
 
 1. 执行根规范的[需求确认流程](../AGENTS.md#先分析需求再确认方案)。根据控制权和依赖直接从 Agent、Team、Workflow 或组合开始。普通代码能满足时使用普通代码。
 2. 保持模板 `ENTRIES` 为空。FastAPI 提供健康检查和空清单，注册首个公开组件后装配 AgentOS。不要加入占位业务、模拟响应或仅供启动使用的数据库。
