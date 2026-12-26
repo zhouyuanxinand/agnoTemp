@@ -170,6 +170,20 @@ class EvidenceTest(unittest.TestCase):
                 altered = replace(binding.expected, **{field: "wrong"})
                 with self.assertRaises((ValueError, LookupError)):
                     replace(binding, expected=altered).read()
+            # 保持来源和绑定不变，独立变异消费者的实际读数。
+            for name, text in (
+                (policy.name, "drift"),
+                ("other", "Read verified history using schema 2.1.0."),
+            ):
+                with patch.object(binding.consumer, "get_tools") as tools:
+                    tool = unittest.mock.Mock()
+                    tool.name = "get_skill_instructions"
+                    tool.entrypoint.return_value = encode(
+                        {"skill_name": name, "instructions": text}
+                    )
+                    tools.return_value = [tool]
+                    with self.assertRaises(ValueError):
+                        binding.read()
             expected = paired.source_expectations(repo, policy.commit, [CTX])
             paired.verify_installed(root, policy.commit, expected)
             lock = root / "skills.lock"
@@ -193,9 +207,10 @@ class EvidenceTest(unittest.TestCase):
                     paired.verify_installed(root, policy.commit, expected)
                 if key == "version" and value:
                     forged = replace(policy, version=value)
-                    with self.assertRaises(ValueError):
+                    report = Report("pair")
+                    with redirect_stdout(io.StringIO()):
                         rel.matrix(
-                            Report("pair"),
+                            report,
                             (root,),
                             "before",
                             forged,
@@ -204,6 +219,7 @@ class EvidenceTest(unittest.TestCase):
                             {},
                             {"A": {}},
                         )
+                    self.assertEqual(report.observed.get(("A-before", "before")), FAIL)
             self.assertEqual(lock.read_bytes(), encode(changed))
 
     def test_pairing_inventory_is_not_client_coverage(self):

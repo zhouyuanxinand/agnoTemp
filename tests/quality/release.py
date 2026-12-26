@@ -109,7 +109,11 @@ def matrix(report, projects, stage, base, upgrade, history, ledger, sessions, *,
         case = f"{project}-{stage}"
         report.at(case, stage)
         expected = upgrade if case == "A-upgrade" else base
-        fresh = create(root, stage, expected, history, ledger, reader, sources=sources)
+        try:
+            fresh = create(root, stage, expected, history, ledger, reader, sources=sources)
+        except ValueError:
+            report.check(FAIL, detail="binding=conflict", hint="复核固定来源、安装身份、正文和会话")
+            continue
         sessions[project][stage] = fresh
         for cohort, session in sessions[project].items():
             report.at(case, cohort)
