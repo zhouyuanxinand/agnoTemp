@@ -195,7 +195,7 @@ async function checkTraces(page: Page, requestId: string, input: string, expecte
       if (readers.logViewer) await timeline.getByRole('button', { name: '查请求日志' }).click()
     }
     if (readers.logViewer) {
-      const row = view.locator('article').filter({ hasText: 'run.finished' }).first()
+      const row = view.locator('.log-record').filter({ hasText: 'run.finished' }).first()
       await row.locator('summary').click()
       const line = await row.locator('pre').innerText()
       expect(JSON.parse(line)).toMatchObject({ event: 'run.finished', correlation_id: requestId, outcome: 'success' })
@@ -245,12 +245,20 @@ it.runIf(port)('从部署页面逐个运行入口并核对 HTTP 和流式结果'
     page.on('pageerror', (error) => errors.push(error))
     await page.route('**/*', (route) =>
       new URL(route.request().url()).origin === base ? route.continue() : route.abort())
+    const home = await page.goto(base + '/')
+    expect(home?.ok()).toBe(true)
+    await page.getByRole('heading', { name: 'Agent 服务已就绪' }).waitFor()
+    expect(await page.getByRole('button', { name: '运行调试' }).count()).toBe(readers.workbenchEnabled ? 1 : 0)
     const entry = await page.goto(base + '/home/index.html')
     expect(entry?.ok()).toBe(true)
     await page.getByText(/本地模型/).waitFor()
+    expect(page.url()).toBe(base + '/console/playground')
+    await page.reload()
+    await page.getByText(/本地模型/).waitFor()
     expect(await page.locator('.agent-switch input[type=radio]').count()).toBe(agents.length)
     if (!agents.length) {
-      await page.getByRole('heading', { name: '尚未接入 Agent' }).waitFor()
+      if (readers.workbenchEnabled) await page.getByRole('heading', { name: '尚未接入 Agent' }).waitFor()
+      else await page.getByText('运行调试未开启', { exact: true }).waitFor()
       expect(await page.getByRole('button', { name: /运行 Agent/ }).count()).toBe(0)
       expect(await page.getByRole('textbox').count()).toBe(0)
       expect(await page.getByRole('button', { name: '运行诊断' }).count()).toBe(0)

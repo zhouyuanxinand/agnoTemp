@@ -7,7 +7,16 @@ pnpm install --frozen-lockfile
 pnpm run dev
 ```
 
-打开 [Agent 调试台](http://127.0.0.1:5173/home/)。后端默认地址是 `http://127.0.0.1:7777`。复制 [.env.example](.env.example) 为 `.env`。按需修改 `API_PROXY_TARGET`、`AGENT_DEV_PORT`（默认 5173）和 `AGENT_PREVIEW_PORT`（默认 4173），重启 Vite。端口须为 1 至 65535 的整数，冲突时启动失败。也可以临时用 `pnpm run dev --port 5174` 或 `pnpm run preview --port 4174` 覆盖。启动时报 `EACCES` 且端口上没有其他程序时，见 [Windows 端口被系统保留](#windows-端口被系统保留)。并行调试时[核对独立后端端口](../documents/Agent开发操作手册.md#5-开发和测试)。
+打开 [服务首页](http://127.0.0.1:5173/)。后端默认地址是 `http://127.0.0.1:7777`。复制 [.env.example](.env.example) 为 `.env`。按需修改 `API_PROXY_TARGET`、`AGENT_DEV_PORT`（默认 5173）和 `AGENT_PREVIEW_PORT`（默认 4173），重启 Vite。端口须为 1 至 65535 的整数，冲突时启动失败。也可以临时用 `pnpm run dev --port 5174` 或 `pnpm run preview --port 4174` 覆盖。启动时报 `EACCES` 且端口上没有其他程序时，见 [Windows 端口被系统保留](#windows-端口被系统保留)。并行调试时[核对独立后端端口](../documents/Agent开发操作手册.md#5-开发和测试)。
+
+## 页面路由
+
+在 [routes.ts](src/app/routes.ts) 集中维护页面路径、标题和可分享的定位参数。浏览器按 History 导航，支持直接打开、刷新、后退与前进。新业务页面放在 `/app/<资源>`，路径段使用小写英文和连字符，组件按职责使用 PascalCase。零业务版本不注册示例页面。页面清单见[页面与接口命名](../README.md#页面与接口命名)。
+
+- 首页和独立观测页先检查健康状态，再用 `HEAD /api/v1/catalog` 读取能力。开启服务鉴权时仍需服务令牌。只有访问已开启的 [运行调试](http://127.0.0.1:5173/console/playground) 才用 GET 拉取入口和加载定制展示。由后端 `AGENT_WORKBENCH_ENABLED=true` 控制，所有环境默认关闭。隐藏页面不会禁止调用执行接口。
+- `/console/traces/<trace_id>` 精确定位一次调用。`/console/traces?correlation_id=<值>` 查最近一次匹配。`/console/logs` 可带 `date`、`correlation_id` 和分页 `cursor`。`/console/content-traces` 按需查询正文。仅链接公开标识与筛选条件，禁止携带凭据、提示词、文件名或正文。
+- `/home/` 和 `/home/index.html` 保留旧调试台书签，页面启动时切换至正式路径。Vite 开发、预览、FastAPI 静态托管与 Nginx 只对首页和页面前缀返回 HTML。未知页面显示「页面不存在」，缺失脚本、样式或 API 返回真实错误。
+- 同一页内切换保留草稿和运行。刷新或关闭标签页后需要重新授权，页面不会自动重放。
 
 空项目显示接入指引，保留服务连接状态和离线重试。清单为空时不展示运行表单或模拟结果。服务开启鉴权后，先提交服务令牌加载清单，401 后需重新输入。
 
@@ -63,9 +72,9 @@ AG-UI 首尾事件必须与请求中的 `runId`、`threadId` 一致，分片须�
 
 追踪详情中的请求 ID、运行 ID 和版本标签可复制。后端返回 `revision` 或 `config_revision` 时，分别显示构建版本和配置版本，旧记录缺少的标签不占位置。可用这些标识[核对不同发布的表现](../documents/日志与可观测性规范.md#版本对照)。
 
-顶栏「追踪查看」按清单响应头展示已开放的视图。`X-Trace-Overview: bearer` 对应已采样运行与时间轴，`X-Log-Viewer: bearer` 对应按 UTC 日期与请求 ID 查询的原始 JSON 日志，`X-Trace-Viewer: bearer` 对应内容追踪。日志也可在尚无入口时使用。输入独立的 `AGENT_TRACE_API_KEY` 后才查询，点击「锁定追踪」或收到 401 时清除查看令牌和详情，不影响业务连接。切换视图不中断流式接收。
+首页「日志与观测」和调试台「追踪查看」按清单响应头展示已开放的视图。`X-Trace-Overview: bearer` 对应已采样运行与时间轴，`X-Log-Viewer: bearer` 对应按 UTC 日期与请求 ID 查询的原始 JSON 日志，`X-Trace-Viewer: bearer` 对应内容追踪。日志和概览均可在尚无公开入口时打开。输入独立的 `AGENT_TRACE_API_KEY` 后才查询，点击「锁定追踪」或收到 401 时清除查看令牌和详情，不影响业务连接。切换视图不中断流式接收。
 
-[诊断视图](src/components/Diagnostics.tsx)按需请求 `/api/v1/traces/overview`、`/api/v1/traces/timeline` 和 `/api/v1/traces/logs`。选择一次运行查看耗时、模型轮数、工具执行次数、超限拒绝次数与关联日志，从日志按追踪 ID 返回对应时间轴。同一请求 ID 可能用于多次运行，缺少追踪 ID 时匹配最近一次。未采样的请求仍可查日志。
+[诊断视图](src/components/Diagnostics.tsx)按需请求 `/api/v1/traces/overview`、`/api/v1/traces/timeline` 和 `/api/v1/traces/logs`。选择一次运行查看耗时、模型轮数、工具执行次数、超限拒绝次数与关联日志，从日志按追踪 ID 返回对应时间轴。同一请求 ID 可能用于多次运行，缺少追踪 ID 时匹配最近一次。未采样的请求仍可查日志。「最近调用」中的状态与类型仅筛选当前列表，统计范围由概览时段决定。日志按调用分组，默认折叠成功探活和查看请求。界面耗时满一秒显示 s，较短时显示 ms，展开原始 JSON 可核对毫秒读数。
 
 内容追踪数据来自后端的 `GET /traces`、`GET /traces/{trace_id}` 和两个用量查询接口，响应一律先经 [Zod 校验](src/api/traces.ts)，校验失败时不展示原始内容。只有带 `TRACE_NOT_FOUND` 的用量 404 才提示没有用量记录。存储故障或数据格式错误时保留调用树，标明用量读取失败。列表展示最终状态，调用树保留恢复前的错误。调用链耗时与执行器的总耗时分别标注。仅展开 JSON 对象或数组，长编号等字符串保持原值。追踪库保存运行的输入输出，属于业务数据，页面只在当前标签页内展示，不写入浏览器存储。令牌只放在请求头。功能说明见[日志与可观测性规范](../documents/日志与可观测性规范.md#追踪查看页)。
 
@@ -102,7 +111,7 @@ AG-UI 首尾事件必须与请求中的 `runId`、`threadId` 一致，分片须�
 
 默认 URL 为 `/api/<id>`、`/api/<id>/agui` 或 `/api/<id>/events`。Vite 开发和预览共用[代理清单](vite.config.ts)，按路径段匹配 `/api`、`/agents`、`/teams`、`/workflows`、`/health`、`/docs`、`/openapi.json`、`/traces` 和 `/trace_session_stats`。`API_PROXY_TARGET` 指定主后端地址。开发与预览保留浏览器的 Host 和端口，便于同源回跳。
 
-额外服务只在 `.env` 按需指定，例如 `API_PROXY_ROUTES={"/api/files":"http://127.0.0.1:7788"}`。键为不带尾斜杠的固定前缀，按最长完整路径段匹配，`/api/files-extra` 仍交给主后端。值仅填写受信任的 HTTP(S) 源地址。不要放凭据或转发到外部不可信服务。`/home/` 留给调试台。生产构建不读取这些代理目标，部署时须单独配置 [Nginx 路由与请求体上限](../documents/Agent开发操作手册.md#多服务代理与上传大小)。
+额外服务只在 `.env` 按需指定，例如 `API_PROXY_ROUTES={"/api/files":"http://127.0.0.1:7788"}`。键为不带尾斜杠的固定前缀，按最长完整路径段匹配，`/api/files-extra` 仍交给主后端。值仅填写受信任的 HTTP(S) 源地址。不要放凭据或转发到外部不可信服务。`/app`、`/console`、`/home` 及各自的子路径留给前端。生产构建不读取这些代理目标，部署时须单独配置 [Nginx 路由与请求体上限](../documents/Agent开发操作手册.md#多服务代理与上传大小)。
 
 其他同源路径先核对[保留路径](../README.md#agent-id)。同步设置后端 `json_path`、可用时的 `agui_prefix`，核对显式配置的前端 `endpoints`，更新平台 `Sample.json_path`、`stream_path`。AG-UI 在前缀后追加 `/agui`，Workflow 在 JSON 路径后追加 `/events`。在 `agentProxyPrefixes` 登记额外的最小前缀，末尾不加斜杠。重启后经 Vite 和部署页面分别核验。Nginx 保留 `/home/` 给前端，其余接口原路径转发。
 
@@ -137,7 +146,7 @@ Nginx 仅对 `/home/assets/` 下带 8 位内容哈希的脚本分块设置一年
 
 首次拉取时，定制组件和页面样例均为空，`agents.test.ts` 会跳过样例检查。任一侧有登记时就会执行检查，定制组件缺少样例时检查失败。空页面的接入指引和运行按钮由 `Workbench.test.tsx` 验证。
 
-`pnpm run build` 先检查 TypeScript，再得到 `dist/index.html`、`index.js`、`index.css` 和 `assets/` 中的分块文件。保留完整目录，部署路径为 `/home/`。本地预览用 `pnpm run preview`，地址为 [4173 端口](http://127.0.0.1:4173/home/)。
+`pnpm run build` 先检查 TypeScript，再得到 `dist/index.html`、`index.js`、`index.css` 和 `assets/` 中的分块文件。保留完整目录，静态资源基址为 `/home/`。本地预览用 `pnpm run preview`，地址为 [4173 端口](http://127.0.0.1:4173/)。
 
 在[页面验收样例](tests/previewCases.ts)中用 `text` 登记原始输入。默认载入、「填入示例」和手动粘贴时，调试台都把 CRLF 和 CR 统一为 LF，保留草稿的首尾空白。计数和发送时去除首尾 Unicode 空白，正文允许 1 至 6000 个 Unicode 码点，内部空白计入长度。「请求示例」按同样规则处理入口自带的正文。
 

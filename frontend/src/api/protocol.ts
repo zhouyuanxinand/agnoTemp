@@ -7,7 +7,7 @@ export const healthSchema = z.object({
   auth_required: z.boolean(),
 })
 
-export type Health = z.infer<typeof healthSchema>
+export type Health = z.infer<typeof healthSchema> & { workbenchEnabled?: boolean }
 export type Mode = 'stream' | 'json'
 export type Endpoints = Record<Mode, string>
 export type Protocol = 'agui' | 'events'

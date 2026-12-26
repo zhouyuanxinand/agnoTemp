@@ -6,7 +6,8 @@ from datetime import datetime
 
 import httpx
 import pytest
-from probe import probe_spec
+from agno.agent import Agent
+from probe import ProbeModel, probe_spec
 
 from app import registry
 from app.application import create_app
@@ -14,11 +15,109 @@ from app.core.config import load_settings
 from app.core.log_files import MAX_BYTES, DailyLog, read_logs
 from app.core.observability import external_api, file_log, is_application_log, log_event, project
 from app.core.trace_report import report
+from app.models import model_call
 
 AUTH = {"Authorization": "Bearer local-reader"}
 LOGS = "/api/v1/traces/logs"
 OVERVIEW = "/api/v1/traces/overview"
 TIMELINE = "/api/v1/traces/timeline"
+
+
+async def test_empty_observability_needs_no_registry_or_database(
+    tmp_path, config_root, monkeypatch
+):
+    monkeypatch.setattr(registry, "ENTRIES", ())
+    settings = load_settings(
+        config_root,
+        {
+            "AGENT_TRACE_API_KEY": "local-reader",
+            "AGENT_TRACE_OVERVIEW_ENABLED": "true",
+            "AGENT_API_KEY": "service-only",
+        },
+    ).model_copy(update={"trace_file": tmp_path / "empty.db"})
+    app = create_app(settings)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        assert "X-Run-Debug" not in (await client.get("/api/health")).headers
+        assert (await client.head("/api/v1/catalog")).status_code == 401
+        access = {"Authorization": "Bearer service-only"}
+        head = await client.head("/api/v1/catalog", headers=access)
+        catalog = await client.get("/api/v1/catalog", headers=access)
+        assert catalog.json() == [] and head.content == b""
+        assert head.headers["X-Trace-Overview"] == catalog.headers["X-Trace-Overview"] == "bearer"
+        assert "X-Run-Control" not in head.headers
+        assert (await client.get(OVERVIEW, headers=access)).status_code == 401
+        assert (await client.get(OVERVIEW, headers=AUTH)).json()["store"] == "missing"
+        assert not settings.trace_file.exists()
+
+
+async def test_http_root_direct_model_internal_agent_and_failures(
+    tmp_path, config_root, monkeypatch
+):
+    monkeypatch.setattr(registry, "ENTRIES", ())
+    settings = load_settings(
+        config_root,
+        {
+            "AGENT_TRACE_API_KEY": "local-reader",
+            "AGENT_TRACE_OVERVIEW_ENABLED": "true",
+            "AGENT_LOG_VIEWER_ENABLED": "true",
+            "AGENT_WORKBENCH_ENABLED": "true",
+            "AGENT_LOG_ROOT": str(tmp_path),
+        },
+    ).model_copy(update={"trace_file": tmp_path / "metadata.db"})
+    app = create_app(settings)
+
+    @app.post("/api/items/{item_id}", operation_id="processItem")
+    async def process_item(item_id: str):
+        with model_call("direct") as usage:
+            await asyncio.sleep(0)
+            if item_id == "private-error":
+                raise TimeoutError("private-error")
+            usage(input_tokens=7, output_tokens=2, cache_read_tokens=0)
+        await Agent(id="member", model=ProbeModel(), telemetry=False).arun(item_id)
+        return {"ok": True}
+
+    token = file_log.set(DailyLog(settings.log_root / project["name"]))
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client,
+        ):
+            assert (await client.get("/api/health")).headers["X-Run-Debug"] == "enabled"
+            assert (await client.get("/api/v1/catalog")).json() == []
+            good, bad = await asyncio.gather(
+                client.post("/api/items/private-value", headers={"X-Correlation-ID": "direct-1"}),
+                client.post("/api/items/private-error", headers={"X-Correlation-ID": "direct-2"}),
+            )
+            assert (good.status_code, bad.status_code) == (200, 500)
+            overview = (await client.get(OVERVIEW, headers=AUTH)).json()
+            assert overview["runs"] == 2 and overview["totals"]["error"] == 1
+            for id_, calls, outcome in (("direct-1", 2, "success"), ("direct-2", 1, "error")):
+                params = {"correlation_id": id_}
+                spans = (await client.get(TIMELINE, params=params, headers=AUTH)).json()
+                root, *children = spans
+                assert root["entry_id"] == "POST /api/items/{item_id}"
+                assert root["name"] == "http.request" and root["outcome"] == outcome
+                assert root["entry_kind"] == "api" and root["protocol"] == "http"
+                assert root["model_calls"] == len(children) == calls
+                assert [s["model_round"] for s in children] == list(range(1, calls + 1))
+                assert all(s["parent_span_id"] == root["span_id"] for s in children)
+                if outcome == "success":
+                    assert root["input_tokens"] == 7 and root["output_tokens"] == 2
+                    assert root["cache_read_tokens"] == 0 and root["metered_calls"] == 1
+                else:
+                    assert children[0]["error_code"] == "MODEL_TIMEOUT"
+                    assert "input_tokens" not in root and root["metered_calls"] == 0
+                rows = (await client.get(LOGS, params=params, headers=AUTH)).json()["items"]
+                assert {json.loads(r["line"])["trace_id"] for r in rows} == {root["trace_id"]}
+                assert "private-" not in json.dumps([rows, spans])
+            assert (await client.get(OVERVIEW, headers=AUTH)).json()["runs"] == 2
+    finally:
+        file_log.reset(token)
 
 
 def test_daily_rotation_resumes_by_numeric_index_and_utf8_size(tmp_path):

@@ -8,7 +8,9 @@ import {
   validRequestId,
 } from '../api/traces'
 import type { TraceDetail, TraceNode, TracePage, TraceSummary, TraceUsage } from '../api/traces'
-import { Diagnostics, type Location } from './Diagnostics'
+import type { Observation } from '../app/routes'
+import { Diagnostics } from './Diagnostics'
+import { formatDuration } from './duration'
 
 interface Props {
   hidden: boolean
@@ -17,8 +19,9 @@ interface Props {
   requiresKey: boolean
   // 当前环境决定环境文件的名称，用于说明如何开启追踪。
   profile: Health['profile']
-  // 从运行诊断带入的请求 ID。序号变化时重新查找，即使两次是同一个 ID。
-  lookup?: { id: string; seq: number }
+  location: Observation
+  go: (next: Observation) => void
+  serviceToken: string
 }
 
 type Range = '30m' | '1h' | '6h' | '1d' | '7d' | 'all'
@@ -107,7 +110,7 @@ function TreeList({ rows, selected, onSelect }: {
           <span className="trace-node-title" style={{ paddingLeft: depth * 14 }}>
             <Tag>{traceTypeName(node)}</Tag>
             <span className="trace-node-name">{node.name}</span>
-            <small>{node.duration}</small>
+            <small>{formatDuration(node.duration)}</small>
             {node.status === 'ERROR' && <Tag color="error">出错</Tag>}
           </span>
         </li>
@@ -127,8 +130,8 @@ function Usage({ usage }: { usage?: TraceUsage }) {
     ['工具调用', has(usage?.tool_calls) ? usage?.tool_calls + ' 次' + (usage?.tool_errors ? '，失败 ' + usage.tool_errors : '') : '—'],
     ['工具超限拒绝', has(usage?.tool_limit_rejections) ? usage.tool_limit_rejections + ' 次' : '—'],
     ...(has(usage?.workflow_steps) ? [['工作流步骤', usage.workflow_steps + ' 步，失败 ' + tokens(usage.step_errors)]] : []),
-    ['首 Token', has(usage?.ttft_ms) ? usage?.ttft_ms + ' ms' : '—'],
-    ['总耗时', has(usage?.duration_ms) ? usage?.duration_ms + ' ms' : '—'],
+    ['首 Token', formatDuration(usage?.ttft_ms)],
+    ['总耗时', formatDuration(usage?.duration_ms)],
   ] as const
   return (
     <dl className="trace-usage">
@@ -153,40 +156,39 @@ function TraceAccess(props: Props) {
   const [token, setToken] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [error, setError] = useState<string>()
-  const { overview, logs, requiresKey: content, lookup } = props
-  const first = overview ? 'overview' : logs ? 'logs' : 'content'
-  const [location, go] = useState<Location>({ view: first, id: lookup?.id })
-  useEffect(() => {
-    if (lookup) go({ view: first, id: lookup.id })
-  }, [first, lookup])
+  const { overview, logs, requiresKey: content, location, go } = props
+  const [linked, setLinked] = useState<{ from: Observation; target: Observation }>()
+  const target = linked?.from === location ? linked.target : location
   const lock = useCallback((reason?: string) => {
     setToken(null)
+    setLinked(undefined)
     setDraft('')
     setError(reason)
   }, [])
 
-  const options: { value: Location['view']; label: string }[] = []
+  const options: { value: Observation['view']; label: string }[] = []
   if (overview) options.push({ value: 'overview', label: '运行概览' })
   if (logs) options.push({ value: 'logs', label: '请求日志' })
   if (content) options.push({ value: 'content', label: '内容追踪' })
-  const contentLookup = useMemo(() => location.id ? { id: location.id, seq: 0 } : undefined, [location])
+  const available = options.some((option) => option.value === location.view)
   if (token !== null) return (
     <main className="frame workspace traces" hidden={props.hidden} aria-label="追踪查看">
       <div className="intro">
         <div>
-          <h1>追踪查看</h1>
+          <h1>日志与观测</h1>
           <p>{location.view === 'content' ? '查看每次运行的调用过程、模型与工具的输入输出，以及 Token 和工具调用统计。'
             : location.view === 'logs' ? '按 UTC 日期查看应用写入的原始 JSON 日志，最新记录在前。'
             : '查看已采样的运行，按请求 ID 定位每次调用。'}</p>
         </div>
         <Button onClick={() => lock()}>锁定追踪</Button>
       </div>
-      {options.length > 1 && <Segmented<Location['view']> className="diagnostic-tabs" aria-label="查看范围"
-        value={location.view} options={options} onChange={(view) => go({ view, id: location.id, day: location.day })} />}
-      {location.view === 'content'
-        ? <TraceBrowser token={token} lookup={contentLookup} lock={lock} />
-        : <Diagnostics token={token} lock={lock} location={location} go={go}
-            overview={overview} logs={logs} content={content} />}
+      {(options.length > 1 || !available) && <Segmented<Observation['view']> className="diagnostic-tabs" aria-label="查看范围"
+        value={location.view} options={options} onChange={(view) => go({ ...target, view, cursor: undefined })} />}
+      {!available ? <Alert type="info" showIcon title="当前查看范围未开放" />
+        : location.view === 'content'
+          ? <TraceBrowser token={token} location={location} go={go} lock={lock} serviceToken={props.serviceToken} link={setLinked} />
+          : <Diagnostics token={token} lock={lock} location={location} go={go}
+              serviceToken={props.serviceToken} overview={overview} logs={logs} content={content} link={setLinked} />}
     </main>
   )
   return (
@@ -210,8 +212,9 @@ function TraceAccess(props: Props) {
   )
 }
 
-function TraceBrowser({ token, lookup, lock }: Pick<Props, 'lookup'> & {
+function TraceBrowser({ token, location, go, lock, serviceToken, link }: Pick<Props, 'location' | 'go' | 'serviceToken'> & {
   token: string
+  link: (value: { from: Observation; target: Observation }) => void
   lock: (reason?: string) => void
 }) {
   const { message } = App.useApp()
@@ -226,7 +229,8 @@ function TraceBrowser({ token, lookup, lock }: Pick<Props, 'lookup'> & {
   listError.current = list.error
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
-  const [selected, setSelected] = useState<{ id: string }>()
+  const [found, setFound] = useState<{ from: Observation; trace: string }>()
+  const selected = location.trace ?? (found?.from === location ? found.trace : undefined)
   const [detail, setDetail] = useState<{ trace?: TraceDetail; usage?: TraceUsage; usageError?: string; error?: string }>({})
   const [nodeId, setNodeId] = useState<string>()
 
@@ -256,12 +260,17 @@ function TraceBrowser({ token, lookup, lock }: Pick<Props, 'lookup'> & {
     const controller = new AbortController()
     setDetail({})
     setNodeId(undefined)
-    getTrace(selected.id, token, controller.signal)
+    getTrace(selected, token, controller.signal)
       .then(async (trace) => {
         if (controller.signal.aborted) return
+        if (trace.trace_id !== selected) throw new TraceError('返回的追踪标识不符', 'invalid')
         try {
-          const usage = await getTraceUsage(selected.id, token, controller.signal)
-          if (!controller.signal.aborted) setDetail({ trace, usage })
+          const usage = await getTraceUsage(selected, token, controller.signal)
+          if (controller.signal.aborted) return
+          if (usage && usage.trace_id !== selected) throw new TraceError('返回的用量标识不符', 'invalid')
+          setDetail({ trace, usage })
+          link({ from: location, target: { view: 'content', trace: selected, id: usage?.correlation_id ?? location.id,
+            day: new Date(trace.start_time).toISOString().slice(0, 10) } })
         } catch (error) {
           if (controller.signal.aborted) return
           if (error instanceof Unauthorized) lock(error.message)
@@ -271,17 +280,18 @@ function TraceBrowser({ token, lookup, lock }: Pick<Props, 'lookup'> & {
       .catch((error: unknown) => {
         if (controller.signal.aborted) return
         if (error instanceof Unauthorized) lock(error.message)
-        else setDetail({ error: explain(error) })
+        else setDetail({ error: error instanceof TraceError && error.kind === 'missing'
+          ? '该调用未采集内容或记录已清理，可返回元数据查看时间轴。' : explain(error) })
       })
     return () => controller.abort()
-  }, [selected, token, lock])
+  }, [selected, token, lock, location, link])
 
   // 运行诊断、手动查找和点击列表共用一次选择。迟到的查找不能覆盖用户的新选择。
   const pending = useRef<AbortController | null>(null)
-  const openLookup = useCallback((id: string) => {
+  const openLookup = useCallback((id: string, fromLink = false) => {
     pending.current?.abort()
     if (!id) return
-    if (!validRequestId(id, token)) {
+    if (!validRequestId(id, token) || id === serviceToken) {
       void message.warning('请填写有效的请求 ID')
       return
     }
@@ -290,8 +300,9 @@ function TraceBrowser({ token, lookup, lock }: Pick<Props, 'lookup'> & {
     lookupTrace(id, token, signal)
       .then((found) => {
         if (signal.aborted) return
-        if (found) setSelected({ id: found.trace_id })
-        else void message.info(notFound)
+        if (!found) void message.info(notFound)
+        else if (fromLink) setFound({ from: location, trace: found.trace_id })
+        else go({ view: 'content', id, trace: found.trace_id })
       })
       .catch((error: unknown) => {
         if (signal.aborted) return
@@ -301,12 +312,12 @@ function TraceBrowser({ token, lookup, lock }: Pick<Props, 'lookup'> & {
           if (error.kind === 'disabled') setList({ error: explain(error) })
         } else void message.error(explain(error))
       })
-  }, [token, lock, message])
+  }, [token, lock, message, serviceToken, location, go])
 
   useEffect(() => {
-    if (lookup) openLookup(lookup.id)
+    if (!location.trace && location.id) openLookup(location.id, true)
     return () => pending.current?.abort()
-  }, [lookup, openLookup])
+  }, [location, openLookup])
 
   const rows = useMemo(() => detail.trace && flatten(detail.trace.tree), [detail.trace])
   const node = rows?.find(({ node }) => node.id === nodeId)?.node
@@ -330,7 +341,7 @@ function TraceBrowser({ token, lookup, lock }: Pick<Props, 'lookup'> & {
           onChange={(value) => { setStatus(pick(value, statusValues)); setPage(1) }} />
         <Input.Search className="trace-search" aria-label="按请求 ID 查找追踪" placeholder="输入请求 ID，打开对应的追踪"
           value={search} allowClear enterButton="查找" onChange={(event) => setSearch(event.target.value)}
-          onSearch={(value) => openLookup(value.trim())} />
+          onSearch={value => openLookup(value.trim())} />
         <Button icon={<ReloadOutlined aria-hidden="true" />} aria-label="刷新追踪" title="刷新"
           onClick={() => setRevision((value) => value + 1)} />
       </div>
@@ -347,13 +358,13 @@ function TraceBrowser({ token, lookup, lock }: Pick<Props, 'lookup'> & {
                 <table className="trace-table">
                   <thead><tr><th>入口运行</th><th>状态</th><th>耗时</th><th>开始时间</th><th>环节</th></tr></thead>
                   <tbody>{list.page.data.map((item: TraceSummary) => (
-                    <tr key={item.trace_id} aria-selected={selected?.id === item.trace_id} onClick={() => {
+                    <tr key={item.trace_id} aria-selected={selected === item.trace_id} onClick={() => {
                       pending.current?.abort()
-                      setSelected({ id: item.trace_id })
+                      go({ view: 'content', trace: item.trace_id })
                     }}>
                       <td><button type="button">{item.name}</button></td>
                       <td><Tag color={item.status === 'ERROR' ? 'error' : 'success'}>{traceStatusNames[item.status]}</Tag></td>
-                      <td>{item.duration}</td>
+                      <td>{formatDuration(item.duration)}</td>
                       <td>{when(item.start_time)}</td>
                       <td>{item.total_spans}{item.error_count ? <span className="trace-errors"> · 出错 {item.error_count}</span> : null}</td>
                     </tr>
@@ -376,7 +387,7 @@ function TraceBrowser({ token, lookup, lock }: Pick<Props, 'lookup'> & {
                   <div className="trace-title">
                     <h2>{trace.name}</h2>
                     <Tag color={trace.status === 'ERROR' ? 'error' : 'success'}>{traceStatusNames[trace.status]}</Tag>
-                    <span>调用链 {trace.duration}</span>
+                    <span>调用链 {formatDuration(trace.duration)}</span>
                     <span>{when(trace.start_time)}</span>
                   </div>
                   <Usage usage={detail.usage} />
@@ -417,7 +428,7 @@ function TraceBrowser({ token, lookup, lock }: Pick<Props, 'lookup'> & {
                           <h3>{node.name}</h3>
                           <Tag color={node.status === 'ERROR' ? 'error' : 'success'}>{traceStatusNames[node.status]}</Tag>
                         </div>
-                        <p className="muted">{node.duration} · {when(node.start_time)} 至 {when(node.end_time)}</p>
+                        <p className="muted">{formatDuration(node.duration)} · {when(node.start_time)} 至 {when(node.end_time)}</p>
                         <h4>输入</h4>
                         <pre>{readable(node.input)}</pre>
                         <h4>{node.error ? '错误' : '输出'}</h4>

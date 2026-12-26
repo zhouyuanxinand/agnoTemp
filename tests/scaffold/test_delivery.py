@@ -241,6 +241,7 @@ class DeliveryTest(HandbookFiles):
             AGENT_HOST="127.0.0.1",
             AGENT_PORT=str(port),
             AGENT_LOG_LEVEL="INFO",
+            AGENT_WORKBENCH_ENABLED="true",
             AGENT_LOG_ROOT=str(log.parent / "app"),
             AGENT_TRACE_ENABLED=str(tracing).lower(),
             AGENT_LOG_VIEWER_ENABLED=str(bool(viewer)).lower(),
@@ -363,6 +364,19 @@ class DeliveryTest(HandbookFiles):
                 self.assertNotIn("X-Correlation-ID", reply.headers)
         return gateway, correlation, rejected
 
+    def check_page_routes(self, request):
+        for path in ("/", "/console/playground", "/console/traces/" + "a" * 32,
+                     "/console/logs", "/console/content-traces", "/app/example"):
+            with self.subTest(page=path), request(path) as reply:
+                self.assertEqual(reply.headers.get_content_type(), "text/html")
+                self.assertIn(b'id="root"', reply.read())
+        for path in ("/console/missing.js", "/app/missing.css", "/api/missing"):
+            with self.assertRaises(HTTPError) as missing:
+                request(path)
+            with missing.exception as error:
+                self.assertEqual(error.code, 404)
+                self.assertNotIn(b'id="root"', error.read())
+
     def check_deployment(self, root: Path):
         port = free_port()
         # 仅本次手册演练使用临时查看令牌，配置通过标准输入传给 Compose。
@@ -372,6 +386,7 @@ class DeliveryTest(HandbookFiles):
         environment = {
             "AGENT_REVISION": "handbook-build",
             "AGENT_CONFIG_REVISION": "handbook-config",
+            "AGENT_WORKBENCH_ENABLED": "true",
             "AGENT_TRACE_ENABLED": "true",
             "AGENT_TRACE_OVERVIEW_ENABLED": "true",
             "AGENT_LOG_VIEWER_ENABLED": "true",
@@ -415,6 +430,7 @@ class DeliveryTest(HandbookFiles):
             compose("up", "--build", "--wait", "--wait-timeout", "100", timeout=900)
             stage = "健康检查、网关与静态资源"
             request, _, _ = local_service(port)
+            self.check_page_routes(request)
             gateway, correlation, rejected = self.check_gateway(port)
             with request("/home/index.html") as page:
                 self.assertEqual(page.headers["Cache-Control"], "no-cache")
@@ -487,6 +503,16 @@ class DeliveryTest(HandbookFiles):
         root = self.build_handbook()
         viewer = uuid4().hex
         with self.backend(root, tracing=True, viewer=viewer) as (port, log):
+            preview = free_port()
+            with running(
+                ["node", "node_modules/vite/bin/vite.js", "preview", "--strictPort"],
+                root / "frontend",
+                preview,
+                root / "backend/logs/preview.log",
+                API_PROXY_TARGET=f"http://127.0.0.1:{port}",
+                AGENT_PREVIEW_PORT=str(preview),
+            ):
+                self.check_page_routes(local_service(preview)[0])
             proxy = free_port()
             with running(
                 ["node", "node_modules/vite/bin/vite.js", "--strictPort"],
@@ -496,6 +522,7 @@ class DeliveryTest(HandbookFiles):
                 API_PROXY_TARGET=f"http://127.0.0.1:{port}",
                 AGENT_DEV_PORT=str(proxy),
             ):
+                self.check_page_routes(local_service(proxy)[0])
                 self.verify(root, proxy, "platform", *HANDBOOK_ENTRIES)
                 self.verify(root, port, "eval", "first_line")
                 batch = json.loads(

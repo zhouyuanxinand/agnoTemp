@@ -44,6 +44,7 @@ _OVERRIDES = {
     "AGENT_LOG_LEVEL": "log_level",
     "AGENT_LOG_ROOT": "log_root",
     "AGENT_LOG_HEALTH_CHECKS": "log_health_checks",
+    "AGENT_WORKBENCH_ENABLED": "workbench_enabled",
     "AGENT_LOG_VIEWER_ENABLED": "log_viewer_enabled",
     "AGENT_TRACE_OVERVIEW_ENABLED": "trace_overview_enabled",
     "AGENT_TRACE_ENABLED": "trace_enabled",
@@ -85,6 +86,7 @@ class Settings(BaseModel):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"]
     log_root: Path = Path("/opt/logs")
     log_health_checks: bool
+    workbench_enabled: bool = False
     log_viewer_enabled: bool
     trace_overview_enabled: bool
     trace_enabled: bool

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import tomllib
+from datetime import date
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +32,11 @@ TRACE_FILES = {
     "backend/logs/traces/test-content.db-shm",
     "backend/logs/traces/test-content.db-journal",
 }
+# Compose 的 test 运行环境会生成按 UTC 日期轮转的应用日志。
+PROFILE_LOG = re.compile(
+    r"backend/logs/app/test/[a-z][a-z0-9]*(?:-[a-z0-9]+)*/"
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})-(?:0|[1-9][0-9]*)\.log"
+)
 SKIP = {
     ".git",
     ".venv",
@@ -140,6 +146,12 @@ def misplaced(name: str) -> bool:
     relative = project_path(name)
     path = PurePosixPath(relative.lower())
     if relative in TRACE_FILES or path.as_posix() in PROFILE_FILES:
+        return False
+    if match := PROFILE_LOG.fullmatch(relative):
+        try:
+            date.fromisoformat(match[1])
+        except ValueError:
+            return True
         return False
     return (
         bool(TEST_DIRS.intersection(path.parts[:-1]))

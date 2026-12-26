@@ -96,6 +96,21 @@ class SourceTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIsNone(policy.violation(name, ""))
 
+    def test_only_dated_app_log_shards_are_runtime_data(self):
+        root = "backend/logs/app/test/agent-example-service/"
+        shard = "2026-12-26-0.log"
+        for prefix in ("", "services/agent-example-service/"):
+            self.assertFalse(policy.candidate(prefix + root + shard))
+            self.assertFalse(policy.candidate(prefix + root + "2024-02-29-12.log"))
+        for path in (
+            root + shard + ".py", root + "2026-12-26-0.ts", root + "2026-12-26-01.log",
+            root + "2026-02-29-0.log", root + "extra/" + shard, root + "test_helper.py",
+            "backend/logs/app/test/" + shard, "backend/app/test/agent-example-service/" + shard,
+            "backend/logs/app/Test/agent-example-service/" + shard,
+        ):
+            with self.subTest(path=path):
+                self.assertIsNotNone(policy.violation(path, ""))
+
     def test_only_exact_profile_trace_files_are_runtime_data(self):
         for prefix in ("", "services/agent-billing-service/"):
             path = prefix + "backend/logs/traces/test.db"

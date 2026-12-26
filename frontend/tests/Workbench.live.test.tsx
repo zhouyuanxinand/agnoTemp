@@ -15,26 +15,28 @@ afterEach(cleanup)
 
 // 仅在显式指定本机端口时联调，只向免令牌的 local 服务发送样本。
 async function openWorkbench() {
-  const { base, entries } = await localService(port)
+  const { base, entries, workbenchEnabled } = await localService(port)
   const http = fetch
   installLayoutMocks()
   vi.stubGlobal('fetch', (path: string, init?: RequestInit) =>
     http(base + path, { ...init, redirect: 'error' }),
   )
 
+  history.replaceState(null, '', '/console/playground')
   render(<App />)
   await screen.findByText(/本地模型/)
   if (entries.length) {
     const selector = within(screen.getByRole('radiogroup', { name: '选择入口' }))
     for (const { id, name } of entries) expect(selector.getByTitle(id).textContent).toBe(name)
   }
-  return { entries, user: userEvent.setup() }
+  return { entries, workbenchEnabled, user: userEvent.setup() }
 }
 
 if (previewCases.size === 0) {
   it.runIf(port)('空清单显示接入指引，保留健康状态', async () => {
-    await openWorkbench()
-    expect(screen.getByRole('heading', { name: '尚未接入 Agent' })).toBeTruthy()
+    const { workbenchEnabled } = await openWorkbench()
+    if (workbenchEnabled) expect(screen.getByRole('heading', { name: '尚未接入 Agent' })).toBeTruthy()
+    else expect(screen.getByText('运行调试未开启')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /运行 Agent/ })).toBeNull()
   })
 }

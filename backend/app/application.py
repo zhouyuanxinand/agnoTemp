@@ -1,20 +1,22 @@
 """装配 FastAPI、AgentOS 和中间件，Agent 定义集中在 registry.py。"""
 
 import logging
+import re
 from contextlib import asynccontextmanager
 
 from agno.os import AgentOS
 from agno.os.settings import AgnoAPISettings
-from fastapi import Depends, FastAPI
-from fastapi.responses import RedirectResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 
 from .api import api_router, run_error_response, traces_router
 from .api.control import cancel_endpoint
 from .api.events import PlatformAGUI
-from .api.middleware import RequestMiddleware, validate_native_message
+from .api.middleware import RequestMiddleware, business_api, observe_api, validate_native_message
 from .api.traces import diagnostics_router
-from .core.config import APP_DIR, Settings
+from .core.config import APP_DIR, Settings, StartupError
 from .core.observability import configure_agno_logging, log_event
 from .core.tracing import content_store, trace_database, trace_store
 from .harness.deadline import RunDeadline
@@ -23,10 +25,13 @@ from .models import check_model_access
 from .registry import build_registry
 
 
-def _hide_unavailable_routes(app: FastAPI, agent_os: AgentOS) -> None:
+def _hide_unavailable_routes(app: FastAPI, agent_os: AgentOS, *, pages: bool) -> None:
     # Agno 2.5.5 无条件装配存储路由。按框架模块筛选，保留平台自定义路径和执行接口。
     # 避免会话库提供绕过查看令牌的原生追踪查询路径。
     disabled = {"traces"}
+    if pages:
+        # FastAPI 同时托管前端时，避免 AgentOS 的 GET / 抢先返回接口版本。
+        disabled.add("home")
     if not agent_os.dbs:
         disabled.update({"session", "memory", "evals", "database", "metrics"})
     if not agent_os.knowledge_instances:
@@ -48,9 +53,36 @@ def _hide_unavailable_routes(app: FastAPI, agent_os: AgentOS) -> None:
     app.router.routes[:] = [route for route in app.routes if available(route)]
 
 
+def _check_routes(app: FastAPI) -> None:
+    """所有路由完成登记后检查同方法同路径冲突和 OpenAPI 操作名。"""
+    seen = set()
+    operations = set()
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        path = re.sub(r"\{[^}]+\}", "{}", route.path_format)
+        if (
+            path.split("/")[1] in {"home", "app", "console"}
+            and route.endpoint.__module__ != __name__
+        ):
+            raise StartupError("ENTRY_ROUTE_CONFLICT", f"页面路径已保留 · {path}")
+        for method in route.methods:
+            if (method, path) in seen:
+                raise StartupError("ENTRY_ROUTE_CONFLICT", f"重复的接口 · {method} {route.path}")
+            seen.add((method, path))
+        if route.include_in_schema:
+            if route.unique_id in operations:
+                raise StartupError(
+                    "ENTRY_ROUTE_CONFLICT", f"重复的 operationId · {route.unique_id}"
+                )
+            operations.add(route.unique_id)
+
+
 def create_app(settings: Settings) -> FastAPI:
     configure_agno_logging()
     registry = build_registry(settings)
+    home = APP_DIR.parent.parent / "frontend/dist"
+    pages = (home / "index.html").is_file()
     tracing_on = bool(registry) and settings.collect_content
     viewer = tracing_on and settings.trace_api_key is not None
     # 只登记追踪库对象，连接在启动时检查。关闭追踪时不提供查询接口。
@@ -58,6 +90,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        _check_routes(app)
         fields = {
             "environment": settings.profile,
             "provider": settings.model_provider,
@@ -76,7 +109,10 @@ def create_app(settings: Settings) -> FastAPI:
             )
             raise
         try:
-            async with trace_store(settings, has_entries=bool(registry)) as tracer:
+            app.state.has_sources = bool(registry) or any(
+                isinstance(route, APIRoute) and business_api(route.path) for route in app.routes
+            )
+            async with trace_store(settings, has_sources=app.state.has_sources) as tracer:
                 app.state.run_tracer = tracer
                 async with content_store(settings, trace_db, has_entries=bool(registry)) as store:
                     app.state.trace_store = store
@@ -104,7 +140,7 @@ def create_app(settings: Settings) -> FastAPI:
         docs_url="/docs" if docs else None,
         redoc_url=None,
         openapi_url="/openapi.json" if docs else None,
-        dependencies=[Depends(validate_native_message)] if registry else None,
+        dependencies=[Depends(validate_native_message), Depends(observe_api)],
         lifespan=lifespan,
     )
     base.add_exception_handler(RunError, run_error_response)
@@ -130,7 +166,7 @@ def create_app(settings: Settings) -> FastAPI:
         # Agno 会合并默认域名。平台只在追踪查询路径上按环境配置授权跨域。
         os.cors_allowed_origins = []
         app = os.get_app()
-        _hide_unavailable_routes(app, os)
+        _hide_unavailable_routes(app, os, pages=pages)
         app.state.active_runs = {}
         # 追踪库只用于查询，不作为 AgentOS 的默认会话库。路由在筛选之后登记，沿用 Agno 的路径。
         if viewer:
@@ -158,22 +194,38 @@ def create_app(settings: Settings) -> FastAPI:
         async def health():
             return {"status": "ok"}
 
-    app.include_router(diagnostics_router(settings, has_entries=bool(registry)))
+    app.include_router(diagnostics_router(settings))
     if settings.run_timeout_seconds is not None:
         app.add_middleware(RunDeadline, seconds=settings.run_timeout_seconds)
     protocols = {entry.json_path: "json" for entry in registry}
     protocols.update({entry.stream_path: entry.catalog_item().protocol for entry in registry})
+    protocols.update(
+        {f"{entry.agui_prefix}/status": "status" for entry in registry if entry.agui_prefix}
+    )
     native = {f"/{entry.kind}s/{entry.component.id}/runs": entry.component for entry in registry}
     app.add_middleware(
-        RequestMiddleware, settings=settings, protocols=protocols, native=native, viewer=viewer
+        RequestMiddleware,
+        settings=settings,
+        protocols=protocols,
+        native=native,
+        viewer=viewer,
+        pages=pages,
     )
     # 本机构建后由 FastAPI 提供调试台，镜像中静态文件由 Nginx 提供。
-    home = APP_DIR.parent.parent / "frontend/dist"
-    if (home / "index.html").is_file():
+    if pages:
 
         @app.get("/home", include_in_schema=False)
         async def home_page():
             return RedirectResponse("/home/index.html")
+
+        @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+        @app.api_route("/console/{page:path}", methods=["GET", "HEAD"], include_in_schema=False)
+        @app.api_route("/app/{page:path}", methods=["GET", "HEAD"], include_in_schema=False)
+        async def page_shell(request: Request):
+            # 只回退页面导航，缺失的静态资源保留 404。
+            if "." in request.url.path.rsplit("/", 1)[-1]:
+                raise HTTPException(404)
+            return FileResponse(home / "index.html", headers={"Cache-Control": "no-cache"})
 
         app.mount("/home", StaticFiles(directory=home, html=True), name="home")
     return app

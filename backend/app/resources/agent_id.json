@@ -1,6 +1,6 @@
 {
   "pattern": "^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$",
-  "routePattern": "^(?!/(?:home|agents|teams|workflows|metrics|traces|trace_session_stats|docs|openapi\\.json|api/v1|(?:api/)?health)(?:/|$))(?:/(?!\\.{1,2}(?:/|$))[^/\\\\?#%{}\\s\\x00-\\x1f]+)+$",
+  "routePattern": "^(?!/(?:home|app|console|agents|teams|workflows|metrics|traces|trace_session_stats|docs|openapi\\.json|api/v1|(?:api/)?health)(?:/|$))(?:/(?!\\.{1,2}(?:/|$))[^/\\\\?#%{}\\s\\x00-\\x1f]+)+$",
   "reservedNames": [
     "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
     "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in",

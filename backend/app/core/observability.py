@@ -24,6 +24,7 @@ from .log_files import DailyLog
 
 if TYPE_CHECKING:
     from app.api.control import ActiveRun
+    from app.harness.execution import RunStats
 
 logger = logging.getLogger("agent_service")
 file_log = ContextVar[DailyLog | None]("file_log", default=None)
@@ -33,7 +34,7 @@ _LOG_FIELDS = frozenset(
     "environment provider port entry_count entry_id entry_kind protocol run_id gateway_id method route status "
     "outcome duration_ms input_tokens output_tokens budget_ms error_code error_type source dependency "
     "component_id model_id model_calls metered_calls cache_read_tokens reasoning_tokens "
-    "ttft_ms tool_name tool_calls tool_errors tool_limit_rejections "
+    "ttft_ms model_round skill_name tool_name tool_calls tool_errors tool_limit_rejections "
     "step_id step_name workflow_steps step_errors trace_enabled content_trace_enabled "
     "trace_sample_rate trace_backend revision config_revision task_id".split()
 )
@@ -77,6 +78,7 @@ class RequestContext:
     run_span: Span | None = None
     credential_digests: frozenset[bytes] = frozenset()
     run: "ActiveRun | None" = None
+    api_stats: "RunStats | None" = None
     run_trace_id: int | None = None
     content_tracing: bool = False
     revisions: dict[str, str] = field(default_factory=dict)
@@ -175,16 +177,23 @@ def public_fields(fields: dict) -> dict:
             isinstance(value, str) and re.fullmatch(r"s[1-9][0-9]{0,8}", value)
         ):
             continue
-        if key in {"component_id", "model_id", "tool_name", "step_name", "dependency"} and not (
-            isinstance(value, str) and re.fullmatch(r"[\w.:-]{1,96}", value)
-        ):
+        if key in {
+            "component_id",
+            "model_id",
+            "tool_name",
+            "skill_name",
+            "step_name",
+            "dependency",
+        } and not (isinstance(value, str) and re.fullmatch(r"[\w.:-]{1,96}", value)):
             continue
-        if key == "run_id":
+        if key in {"model_id", "skill_name", "tool_name", "run_id"}:
             # AG-UI 仍按协议回传 runId。日志和 Span 只接受未复用令牌的 UUID。
-            if not isinstance(value, str) or not RUN_ID.fullmatch(value):
+            if key == "run_id" and (not isinstance(value, str) or not RUN_ID.fullmatch(value)):
                 continue
             context = request_context.get()
-            if context and sha256(value.encode()).digest() in context.credential_digests:
+            if value.lower().startswith("sk-") or (
+                context and sha256(value.encode()).digest() in context.credential_digests
+            ):
                 continue
         if value is None or isinstance(value, (str, int, float, bool)):
             data[key] = value

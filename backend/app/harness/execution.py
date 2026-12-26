@@ -145,7 +145,7 @@ class RunStats:
         # 同一运行可能同时出现在成员列表、流完成事件和工作流步骤里。
         metrics = getattr(response, "metrics", None)
         key = getattr(response, "run_id", None) or getattr(response, "step_run_id", None)
-        if key == self.identity["run_id"] and isinstance(metrics, RunMetrics):
+        if key and key == self.identity.get("run_id") and isinstance(metrics, RunMetrics):
             self.ttft_ms = milliseconds(metrics.time_to_first_token)
         if (
             key
@@ -158,7 +158,12 @@ class RunStats:
                 self.collect(child)
 
     def tool(
-        self, component_id: str | None, name: str | None, outcome: str, started: float
+        self,
+        component_id: str | None,
+        name: str | None,
+        outcome: str,
+        started: float,
+        skill: str | None = None,
     ) -> None:
         self.tool_errors += int(outcome == "error")
         record_detail(
@@ -167,6 +172,7 @@ class RunStats:
                 self.identity,
                 component_id=component_id,
                 tool_name=name,
+                skill_name=skill,
                 outcome=outcome,
                 duration_ms=milliseconds(perf_counter() - started),
             ),
@@ -204,7 +210,11 @@ class RunStats:
             "tool_errors": self.tool_errors,
             "tool_limit_rejections": self.tool_limit_rejections,
         }
-        if self.identity["entry_kind"] == "workflow":
+        if self.identity["entry_kind"] == "api" and self.model_calls:
+            # HTTP 内可能既有 Agno，也有 SDK 直调。只累加本次实际观测到的模型轮次。
+            for key in ("input_tokens", "output_tokens"):
+                totals[key] = self.token_details.get(key)
+        if self.identity["entry_kind"] == "workflow" or self.workflow_steps:
             totals.update(workflow_steps=self.workflow_steps, step_errors=self.step_errors)
         return totals
 

@@ -39,14 +39,19 @@ const flow = {
 }
 
 beforeEach(() => {
+  history.replaceState(null, '', '/console/playground')
   agents.splice(0, agents.length, probe('alpha'), probe('beta'))
   request.mockReset()
   catalogRequest.mockReset().mockImplementation(async () => Response.json(agents.map((item) => ({
     id: item.id, name: item.name, description: item.description,
     kind: 'agent', protocol: 'agui', json_path: item.endpoints.json, stream_path: item.endpoints.stream,
   }))))
-  vi.stubGlobal('fetch', (input: string, init?: RequestInit) =>
-    input === '/api/v1/catalog' ? catalogRequest(input, init) : request(input, init))
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    if (input === '/api/v1/catalog') return catalogRequest(input, init)
+    const response = await request(input, init)
+    if (input === '/api/health') response.headers.set('X-Run-Debug', 'enabled')
+    return response
+  })
   installLayoutMocks()
 })
 afterEach(cleanup)
@@ -100,6 +105,22 @@ async function controlledRequest() {
 }
 
 describe('Agent 调试台', () => {
+  it('运行中切到观测再返回，保持原请求、草稿、终态且不重发', async () => {
+    const { user, runId, respond, signal, key } = await controlledRequest()
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement
+    const draft = input.value
+    await user.click(screen.getByText('追踪查看'))
+    expect(location.pathname).toBe('/console/traces')
+    expect(signal?.aborted).toBe(false)
+    expect(location.href).not.toContain(key)
+    respond({ type: 'RUN_FINISHED', runId })
+    await user.click(screen.getByText('运行调试'))
+    await screen.findByText('已完成')
+    expect(screen.getByRole('textbox')).toHaveProperty('value', draft)
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/health', '/api/alpha/agui'])
+    expect(catalogRequest).toHaveBeenCalledTimes(1)
+  })
+
   it('按入口声明解释能力，步骤可区分，复制的诊断只含本次运行元数据', async () => {
     catalogRequest.mockResolvedValueOnce(Response.json([flow], { headers: {
       'X-Stream-Features': 'keepalive, step-id, private-extension', 'X-Run-Timeout-Seconds': '90',

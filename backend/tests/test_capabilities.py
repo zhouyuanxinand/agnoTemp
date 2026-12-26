@@ -252,6 +252,43 @@ def write_skill(root: Path, name: str):
     )
 
 
+@pytest.mark.parametrize("requested", ["allowed", "unknown-private"])
+async def test_skill_read_counts_one_tool_and_only_names_bound_skills(
+    requested, tmp_path, monkeypatch, caplog, service_logs
+):
+    from app import skills
+
+    monkeypatch.setattr(skills, "ROOT", tmp_path)
+    write_skill(tmp_path, "allowed")
+    caplog.set_level(logging.DEBUG, logger="agent_service")
+
+    class Reader(ProbeModel):
+        async def ainvoke(self, **kwargs):
+            if any(row.role == "tool" for row in kwargs["messages"]):
+                return ModelResponse(role="assistant", content='{"value":"ok"}')
+            return ModelResponse(
+                role="assistant",
+                tool_calls=[
+                    {
+                        "id": "read",
+                        "type": "function",
+                        "function": {
+                            "name": "get_skill_instructions",
+                            "arguments": json.dumps({"skill_name": requested}),
+                        },
+                    }
+                ],
+            )
+
+    await build(Reader(), skill_names=("allowed",)).arun("read")
+    [tool] = service_logs("tool.finished")
+    [summary] = service_logs("run.finished")
+    assert summary["tool_calls"] == 1 and summary["model_calls"] == 2
+    assert tool.get("skill_name") == ("allowed" if requested == "allowed" else None)
+    assert summary["tool_errors"] == int(requested != "allowed")
+    assert "unknown-private" not in json.dumps(tool)
+
+
 def test_skill_list_is_explicit_and_instruction_only(tmp_path, monkeypatch):
     from app import skills
 

@@ -93,6 +93,8 @@ git ls-files -- ".agents/skills/*/SKILL.md"
 
 若只需普通 API，按[路由接入与生产限制](../backend/README.md#普通-api)开发和验收，可跳过 Agent 注册和调试台样例。先核对部署环境。即使接口不调用模型，当前 `prod` 仍要求独立服务令牌和可访问的模型服务。
 
+选型时一起确定页面地址、调用方和操作名。页面从[页面路由](../frontend/README.md#页面路由)选路径，按[普通 API](../backend/README.md#普通-api)约定请求字段。只需排障时直接进入「日志与观测」，不必注册入口或启用运行调试。
+
 ### 跨会话交接
 
 长任务换会话或开发助手时，在原任务或对话里留下能复核的进度。小修复无需新建交接文件。
@@ -138,7 +140,7 @@ cd backend
 uv run --locked python -m app.main
 ```
 
-**终端二，启动调试台**
+**终端二，启动前端**
 
 ```sh
 cd frontend
@@ -154,9 +156,11 @@ curl -fsS http://127.0.0.1:7777/agents
 uv run python -m tests platform --port 5173
 ```
 
-Windows PowerShell 使用 `curl.exe`。默认健康响应包含 `status=ok`、`profile=dev`、`provider=local` 和 `auth_required=false`。空清单为 `[]`，调试台显示「尚未接入 Agent」，没有运行按钮。[API 文档](http://127.0.0.1:7777/docs)只有平台接口。若已有业务，先核对已注册清单和 ID 是否冲突。
+Windows PowerShell 使用 `curl.exe`。默认健康响应包含 `status=ok`、`profile=dev`、`provider=local` 和 `auth_required=false`。空清单为 `[]`，[服务首页](http://127.0.0.1:5173/)显示「Agent 服务已就绪」。运行调试和各查看页面默认关闭，首页不展示这些入口。[API 文档](http://127.0.0.1:7777/docs)只有平台接口。若已有业务，先核对已注册清单和 ID 是否冲突。
 
-平台命令会验证真实服务与 React 组件。打开 [Vite 页面](http://127.0.0.1:5173/home/)检查连接状态。只需要空模板时可直接跳到[容器部署](#容器部署)。继续练习时先在两个服务终端按 Ctrl+C 停止。
+平台命令会验证真实服务与 React 组件。若仅需空模板，可直接跳到[容器部署](#容器部署)。继续练习时先在两个服务终端按 Ctrl+C 停止。
+
+**开启本机调试。** 在 `backend/app/config/dev.env` 设置 `AGENT_WORKBENCH_ENABLED=true`。文件不存在时先复制同目录下的 `dev.env.example`，不要覆盖已有配置。按上面的命令重启后端和前端，打开[运行调试](http://127.0.0.1:5173/console/playground)，应显示「尚未接入 Agent」。在 `/api/health` 的响应头核对 `X-Run-Debug: enabled`。后续入口练习和带入口的页面验收保留此设置。结束后改回 `false` 并重启，接口仍可调用。
 
 ## 明确契约
 
@@ -375,7 +379,7 @@ cd ..
 
 ## 前端开发
 
-后端注册并重启后，清单中的新入口已能在通用调试台运行。按展示需要选择一条路径。
+按前文开启运行调试，完成注册并重启后端，清单中的新入口已能在通用调试台运行。按展示需要选择一条路径。
 
 - **通用展示**。直接[登记页面验收预期](#登记页面验收预期)。页面显示 JSON，输入框初始为空。测试命令中移除未创建的 `tests/entries/firstLine.test.ts`。
 - **自定义展示**。依次完成以下小节，页面会预填示例正文，并用专用组件展示结果。
@@ -492,7 +496,7 @@ cd ..
 
 入口 ID 必须唯一。名称重复时，按调试台显示的「名称 · ID」选择目标。自定义路径在注册表、`Sample` 和定制页面中均使用原文，如 `/api/摘要`。使用 `/api` 之外的前缀时，同步[开发与预览代理](../frontend/README.md#自定义接口代理)。当前项目联调会比对服务端清单和代理规则，缺少代理时按报错列出的入口 ID 和路径补齐。
 
-按[验证空项目](#验证空项目)的终端一、二命令重新启动两个服务。确保浏览器访问 [Vite](http://127.0.0.1:5173/home/)。后端不会自动重新加载新增的 Python 包。
+按[验证空项目](#验证空项目)的终端一、二命令重新启动两个服务。确保浏览器访问 [Vite 运行调试](http://127.0.0.1:5173/console/playground)。后端不会自动重新加载新增的 Python 包。
 
 从根目录的终端三执行下列命令。Windows PowerShell 请用 `curl.exe`。`platform` 会比对原生清单并验证平台 JSON 和调试台事件流。原生表单普通和流式运行要分别直调或在后端测试中核对。
 
@@ -946,10 +950,11 @@ docker compose -p agent-cloud-check -f compose.yaml -f deploy/compose.openai.yam
 | 现象 | 排查步骤 |
 | --- | --- |
 | 本机启动报 `INITIALIZATION_FAILED` | 按 `SPRING_PROFILES_ACTIVE` 找到 `backend/app/config/<环境>.env`。检查裸键、未闭合的引号和必填项。进程变量不能跳过文件语法检查。修复后重启，无需贴出文件内容 |
+| 页面提示运行调试未开启 | 检查所选环境的 `AGENT_WORKBENCH_ENABLED`、后端重启和 `/api/health` 响应头。查看日志无需打开此开关 |
 | 页面显示未接入 | 查看 `GET /api/v1/catalog` 和 `backend/app/registry.py` 中的 `ENTRIES`，确认端口。注册后重启后端并刷新入口。只有自定义展示组件变化才需要更新前端 |
 | 启动时出现 `PORT_IN_USE` 或 `LISTEN_FAILED` | 检查本机端口和监听地址，换端口后同步 `API_PROXY_TARGET`。容器只需调整 `AGENT_HTTP_PORT`。启动后再用 `/api/health` 确认 |
 | 运行表单可用，会话、追踪或知识接口返回 404 | 会话与知识接口依赖业务绑定的存储。追踪接口需单独[开启采集和查看](#跟踪一次调用)。带 `X-Error-Code: TRACE_NOT_FOUND` 的 404 表示当前没有匹配记录 |
-| 无法连接或 404 | 先请求后端 `/api/health`，再请求 Vite 同路径。检查代理目标和自定义前缀。静态页面部署在 `/home/` |
+| 无法连接或 404 | 先请求后端 `/api/health`，再请求 Vite 同路径。检查代理目标和自定义前缀。首页 `/`，调试页 `/console/playground`。`/home/` 仅保留静态资源和兼容入口 |
 | 健康正常，点击运行却没有 POST | 先检查页面提示。普通 HTTP 内网可用 `crypto.getRandomValues` 生成请求 ID。若浏览器缺少可用的随机数接口，请改用 HTTPS 或更换浏览器 |
 | 本机生效，容器中的模型或鉴权状态不变 | 确认 `SPRING_PROFILES_ACTIVE`、目标环境的 `.env` 和附加挂载。按[配置对照表](../README.md#启动方式与配置来源)重新创建容器，检查 `/api/health`，避免打印完整的容器配置 |
 | 平台返回 401 | 用令牌输入页提示中的请求 ID 查找 `auth.denied`。检查 `AGENT_API_KEY`，页面只输入服务令牌，免令牌验收另开本机开发实例 |
@@ -986,9 +991,9 @@ docker compose -p agent-cloud-check -f compose.yaml -f deploy/compose.openai.yam
 **从用户侧查原始日志。** 容器内打开 `/opt/logs/{appname}/`，Compose 对应宿主机 `backend/logs/app/<环境>/{appname}/`。应用名见 `backend/pyproject.toml` 的 `project.name`。按 UTC 日期查找 `yyyy-MM-dd-0.log` 及后续编号，单片 20 MiB。单次请求沿用同一 `correlation_id`，并行任务用 `task_id` 区分。
 
 1. 复制 `backend/app/config/dev.env.example` 为本机 `dev.env`（已有文件时保留）。填入独立随机的 `AGENT_TRACE_API_KEY`，设置 `AGENT_LOG_VIEWER_ENABLED=true`。需要时间轴时另设 `AGENT_TRACE_OVERVIEW_ENABLED=true`、`AGENT_TRACE_ENABLED=true` 和 `AGENT_TRACE_SAMPLE_RATE=1`。保持 `AGENT_CONTENT_TRACE_ENABLED=false`。
-2. 重启后端或重建容器并刷新调试台。提交一次合成请求。尚无入口时可访问 `/api/v1/catalog` 并从响应头复制 `X-Correlation-ID`。
-3. 在「追踪查看」输入独立查看令牌，按 UTC 日期和请求 ID 查询日志，展开「原始 JSON」。检查 HTTP 状态、`run.finished`、模型延迟和外部接口失败事件。空项目只有 HTTP 与生命周期等记录。已采样运行可从日志打开时间轴，也可从「运行概览」选取一条运行再查同一请求的日志。
-4. 排查结束后锁定页面。按需关闭两个查看开关、移除临时查看令牌并重启。查询与采集开关相互独立，关闭查看不会删除文件。
+2. 重启后端或重建容器。从首页进入「日志与观测」。提交一次合成请求。尚无入口时可访问 `/api/v1/catalog` 并从响应头获取 `X-Correlation-ID`。
+3. 在[请求日志](http://127.0.0.1:5173/console/logs)输入独立查看令牌，按 UTC 日期和请求 ID 查询并展开「原始 JSON」。成功的探活与诊断查询可勾选显示。空项目可核对 HTTP 与生命周期事件。公开入口看 `run.finished`，普通 API 看 `http.request.*` 和状态码。打开[运行概览](http://127.0.0.1:5173/console/traces)，从「最近调用」选中一次已采样调用，展开模型、工具、Skill 或步骤查看脱敏字段，点「查请求日志」联查。只部署后端时须先构建前端，或用 Vite 访问。容器访问时将端口换成实际宿主端口。
+4. 排查结束后锁定页面。按需关闭两个查看开关、移除临时查看令牌并重启。查询与采集开关相互独立，关闭查看不会删除文件。分享单次定位地址用「复制链接」。浏览器刷新后需重新输入令牌。后台排障可按 [普通 API](../backend/README.md#普通-api) 接入显式 SDK 计时。
 
 开发和测试环境默认开启元数据追踪。生产环境按需在 `backend/app/config/prod.env` 设置 `AGENT_TRACE_ENABLED=true` 并重启。演练时可用合成输入运行一次，在[运行诊断](日志与可观测性规范.md#调试台运行诊断)复制查询命令，进入对应服务的 `backend/` 执行。排查已有运行时直接查询已有记录。手动查询时把 `check-01` 替换为本次关联 ID。
 
@@ -1012,7 +1017,7 @@ uv run --locked python -m app.core.trace_report --profile dev --list --sort slow
 
 1. 确认当前项目已注册入口。打开 `backend/app/config/dev.env`，文件不存在时从同目录的 `dev.env.example` 复制。只编辑本机文件。
 2. 设置 `AGENT_TRACE_ENABLED=true`、`AGENT_CONTENT_TRACE_ENABLED=true` 和 `AGENT_TRACE_SAMPLE_RATE=1`。为 `AGENT_TRACE_API_KEY` 单独生成一个随机令牌，至少使用 32 位可打印 ASCII 字符，避开空格。不要复用服务令牌或模型密钥。留空时只允许落库，不开放查询。
-3. 重启后端或重建容器并刷新调试台。检查 `service.ready` 的 `content_trace_enabled` 与 `trace_backend`。提交新的合成请求，展开「运行诊断」并选择「查看追踪」，输入查看令牌。同时开放其他视图时选择「内容追踪」。核对请求 ID、输入输出、模型调用次数及步骤数。工具失败后恢复成功时，调用树仍保留错误。最终状态和总耗时对照 `run.finished`。旧的元数据不会补生成正文。
+3. 重启后端或重建容器并刷新调试台。检查 `service.ready` 的 `content_trace_enabled` 与 `trace_backend`。提交新的合成请求，展开「运行诊断」并选择「查看追踪」，输入查看令牌。也可直接访问 `/console/content-traces`。从时间轴选择「查内容追踪」时按追踪 ID 定位，再从 Agno 调用树选择环节。核对请求 ID、输入输出、模型调用次数及步骤数。工具失败后恢复成功时，调用树仍保留错误。最终状态和总耗时对照 `run.finished`。旧的元数据不会补生成正文。
 4. 查看完毕后点击「锁定追踪」。将 `AGENT_CONTENT_TRACE_ENABLED` 改回 `false` 并重启，即可停止保存新的正文，元数据仍可查询。已保存的 `backend/logs/traces/dev-content.db` 需按[保留期](日志与可观测性规范.md#容器与存储)另行管理。
 
 清单没有 `X-Trace-Viewer: bearer` 时，调试台不开放正文查询，日志和概览仍按各自的开关提供。查不到单条记录时先核对采样和请求 ID。若返回 503，查 `tracing.unavailable` 或 `tracing.query_failed`。出现 `tracing.export_failed` 时本批记录可能缺失。直接调用 Python 组件没有 HTTP 请求 ID，可在已开启查看的服务中按追踪 ID 查询[用量](日志与可观测性规范.md#内容级追踪)。
@@ -1078,7 +1083,7 @@ uv run python -m tests migration --port 18777 --compare before --get /api/v1/cat
 
 ### 多服务代理与上传大小
 
-默认调试台位于 `/home/`，Nginx 的请求体上限为 1 MiB。需要独立站点时先确定不冲突的路径前缀，在该站点配置资源基址、路由回退、登录回跳和鉴权。静态页面回退只作用于该站点，接口仍应返回真实的错误码。网关转发不能替代后端鉴权。
+首页为 `/`，业务页面放在 `/app/`，平台页面使用 `/console/`，静态资源沿用 `/home/`，Nginx 的请求体上限为 1 MiB。需要独立站点时先确定不冲突的路径前缀，在该站点配置资源基址、路由回退、登录回跳和鉴权。静态页面回退只作用于该站点，接口仍应返回真实的错误码。网关转发不能替代后端鉴权。
 
 假设已有一个附件服务，开发时在 `frontend/.env` 设置 `API_PROXY_ROUTES={"/api/files":"http://127.0.0.1:7788"}`。部署时只在接入项目中将路由目录只读挂载到 `/etc/nginx/agno-routes`，例如给 Compose 的 `services.agent.volumes` 增加 `./deploy/routes:/etc/nginx/agno-routes:ro`。在该目录创建 `files.conf`，把 `files:7788` 换成容器能访问的可信服务。
 
@@ -1133,13 +1138,13 @@ docker compose -p agent-check ps
 
 空项目直接执行下面的验收命令。已有业务时，按确认的交付范围逐个追加 `--expect-entry <ID>`，包括必须保留的旧入口。
 
-默认关闭日志、概览与内容查看，验收终端不设置 `AGENT_TEST_TRACE_KEY`。如果已开放追踪查看，跳过下面这条命令，改用[带临时查看令牌的验收步骤](#开启追踪查看时的部署验收)。
+带入口的页面验收须先在容器使用的 `backend/app/config/dev.env` 设置 `AGENT_WORKBENCH_ENABLED=true` 并重新创建容器。默认关闭日志、概览与内容查看，验收终端不设置 `AGENT_TEST_TRACE_KEY`。如果已开放追踪查看，跳过下面这条命令，改用[带临时查看令牌的验收步骤](#开启追踪查看时的部署验收)。
 
 ```sh
 uv run python -m tests platform --port 18777 --check-page
 ```
 
-浏览器打开 [部署页面](http://127.0.0.1:18777/home/index.html)。空项目验证接入指引、健康状态和无运行按钮。接入后逐条验证输入、预览、两种协议和流式完成事件。只检查接口与静态资源可用 `smoke --port 18777 --check-page` 替换 `platform --port 18777 --check-page`，这不包含浏览器操作。失败时先看 `docker compose -p agent-check logs --tail 80 agent`，分享前脱敏。
+浏览器打开 [部署页面](http://127.0.0.1:18777/)。空项目验证健康状态和默认隐藏运行调试。启用调试后检查[运行调试页](http://127.0.0.1:18777/console/playground)的接入指引或已注册入口，逐条验证输入、预览、两种协议和流式完成事件。只检查接口与静态资源可用 `smoke --port 18777 --check-page` 替换 `platform --port 18777 --check-page`，这不包含浏览器操作。失败时先看 `docker compose -p agent-check logs --tail 80 agent`，分享前脱敏。
 
 ### 开启追踪查看时的部署验收
 
@@ -1357,7 +1362,7 @@ curl -fsS http://127.0.0.1:5174/agents
 uv run python -m tests platform --port 5174
 ```
 
-两处都应为 `dev + local`、免令牌，Agent 列表与独立仓库一致。打开 [5174 调试台](http://127.0.0.1:5174/home/)。若两套服务的列表相同，可在验收后只停止终端一，确认 5174 的健康请求随之失败。若仍正常，核对代理配置并重启 Vite。最后用 Ctrl+C 关闭本次本地服务。
+两处都应为 `dev + local`、免令牌，Agent 列表与独立仓库一致。打开 [5174 首页](http://127.0.0.1:5174/)。独立副本需要调试时，在自己的 `dev.env` 开启 `AGENT_WORKBENCH_ENABLED`，重启后访问 `/console/playground`。若两套服务的列表相同，可在验收后只停止终端一，确认 5174 的健康请求随之失败。若仍正常，核对代理配置并重启 Vite。最后用 Ctrl+C 关闭本次本地服务。
 
 ### 6. 独立部署
 

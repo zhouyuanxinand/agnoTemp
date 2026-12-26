@@ -10,7 +10,9 @@ From the repository root, use Docker with Linux containers and Compose 2.24 or l
 docker compose up --build --wait --wait-timeout 100
 ```
 
-Open the [workbench](http://127.0.0.1:7777/home/index.html) and check that the onboarding view loads. In the default setup, [health](http://127.0.0.1:7777/api/health) reports `ok` and [the catalog](http://127.0.0.1:7777/api/v1/catalog) returns `[]`. Stop the service with `docker compose down`.
+Open the [service home](http://127.0.0.1:7777/) and check that the service is ready. In the default setup, [health](http://127.0.0.1:7777/api/health) reports `ok` and [the catalog](http://127.0.0.1:7777/api/v1/catalog) returns `[]`. Stop the service with `docker compose down`.
+
+To debug, set `AGENT_WORKBENCH_ENABLED=true` in the selected backend profile and restart. Open `/console/playground`. The control is off by default and does not change API permissions. Home and diagnostics request only the headers of `/api/v1/catalog` with HEAD. The enabled playground fetches the complete catalog. Pages use browser history. Reserve `/app/` for business pages, `/console/` for platform pages and `/api/v1/` for platform APIs.
 
 ## Run controls
 
@@ -48,9 +50,9 @@ For slower local runs, append `--run-timeout 45` to `smoke`, `platform` or `eval
 
 Each application writes redacted JSON Lines to `/opt/logs/{appname}/{yyyy-MM-dd}-{index}.log`. Indexes start at zero each UTC day and roll at 20 MiB. Compose persists files under `backend/logs/app/<profile>/`. The log viewer only returns records for the active service and profile. For a direct production run, [mount a dedicated directory](documents/Agent开发操作手册.md#生产配置与离线交付) at `/opt/logs`. Search by `correlation_id` across requests and model calls, then use `task_id` to separate asynchronous work. Review and enable the [Git hooks](tests/README.md) to block local logs, trace databases and private configuration before commits and pushes.
 
-To inspect application logs or sampled metadata, enable `AGENT_LOG_VIEWER_ENABLED` or `AGENT_TRACE_OVERVIEW_ENABLED` in the selected backend environment file, set a separate `AGENT_TRACE_API_KEY` and restart. Both views default to off and work without content collection.
+To inspect application logs or sampled metadata, enable `AGENT_LOG_VIEWER_ENABLED` or `AGENT_TRACE_OVERVIEW_ENABLED` in the selected backend environment file, set a separate `AGENT_TRACE_API_KEY` and restart. Both views default to off and work without content collection. Open `/console/logs` or `/console/traces`. A link to `/console/traces/<trace_id>` selects one run. Ordinary `/api/` handlers use HTTP spans and can wrap direct SDK calls with `app.models.model_call`. Viewer tokens stay in page memory. Screen durations use seconds for values of at least one second. JSON uses milliseconds.
 
-[Content tracing](documents/日志与可观测性规范.md#内容级追踪) is opt-in. In `backend/app/config/<profile>.env`, enable both `AGENT_TRACE_ENABLED` and `AGENT_CONTENT_TRACE_ENABLED` to store prompts, outputs and tool data. Set a separate `AGENT_TRACE_API_KEY` to allow read access from the workbench and trace endpoints. This key grants access to the whole content store. Restrict access and set a retention period. Content goes to `backend/logs/traces/<profile>-content.db` or PostgreSQL via `AGENT_TRACE_DB_URL`. Metadata stays in SQLite. Restart after changing settings. For [troubleshooting by request](documents/日志与可观测性规范.md#按请求排查), read the JSON service logs in the backend terminal.
+[Content tracing](documents/日志与可观测性规范.md#内容级追踪) is opt-in. In `backend/app/config/<profile>.env`, enable both `AGENT_TRACE_ENABLED` and `AGENT_CONTENT_TRACE_ENABLED` to store prompts, outputs and tool data. Set a separate `AGENT_TRACE_API_KEY` to allow read access from `/console/content-traces` and trace endpoints. This key grants access to the whole content store. Restrict access and set a retention period. Content goes to `backend/logs/traces/<profile>-content.db` or PostgreSQL via `AGENT_TRACE_DB_URL`. Metadata stays in SQLite. Restart after changing settings. For [troubleshooting by request](documents/日志与可观测性规范.md#按请求排查), read the JSON service logs in the backend terminal.
 
 Public workflows reject steps requiring confirmation, user input or a non-default `on_error` policy at startup. See the [workflow constraints](backend/README.md#输出校验与失败处理).
 

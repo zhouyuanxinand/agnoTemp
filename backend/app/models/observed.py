@@ -27,6 +27,59 @@ def _token_fields(metrics):
     }
 
 
+def _record_model(stats, identity, *, tokens=None, end=None, **fields):
+    tokens = tokens or {}
+    if stats:
+        stats.model_calls += 1
+        fields["model_round"] = stats.model_calls
+        if tokens.get("input_tokens") is not None and tokens.get("output_tokens") is not None:
+            stats.metered_calls += 1
+        stats.token_details.update({k: v for k, v in tokens.items() if v is not None})
+    record_detail("model.finished", {**identity, **fields, **tokens}, end=end)
+
+
+@contextmanager
+def model_call(model_id: str):
+    """直调第三方 SDK 时包围一次真实调用。只接受明确上报的计数，不传响应正文。"""
+    stats = active_run.get()
+    identity = dict(stats.identity if stats else {}, model_id=model_id)
+    tokens = {}
+
+    def usage(
+        *, input_tokens=None, output_tokens=None, cache_read_tokens=None, reasoning_tokens=None
+    ):
+        for key, value in (
+            ("input_tokens", input_tokens),
+            ("output_tokens", output_tokens),
+            ("cache_read_tokens", cache_read_tokens),
+            ("reasoning_tokens", reasoning_tokens),
+        ):
+            if type(value) is int and value >= 0:
+                tokens[key] = value
+
+    started = perf_counter()
+    fields = {"outcome": "success"}
+    try:
+        yield usage
+    except (asyncio.CancelledError, GeneratorExit):
+        fields.update(outcome="cancelled", error_code="RUN_CANCELLED")
+        raise
+    except Exception as exc:
+        status = getattr(exc, "status_code", None)
+        fields.update(outcome="error", error_code=error_code(exc))
+        if type(status) is int:
+            fields["status"] = status
+        raise
+    finally:
+        _record_model(
+            stats,
+            identity,
+            tokens=tokens,
+            duration_ms=milliseconds(perf_counter() - started),
+            **fields,
+        )
+
+
 @contextmanager
 def _observe_model(model, kwargs):
     # Agno 会把异常转成只含失败状态和原文的结果。在转换前只保留错误类别。
@@ -59,42 +112,30 @@ def _observe_model(model, kwargs):
         for message in messages[offset:]:
             if message.role != model.assistant_message_role or message.from_history:
                 continue
-            stats.model_calls += 1
             metrics = message.metrics
             end = metrics.timer.end_time if metrics and metrics.timer else None
-            tokens = _token_fields(metrics)
-            if tokens["input_tokens"] is not None and tokens["output_tokens"] is not None:
-                stats.metered_calls += 1
-            stats.token_details.update(
-                {key: value for key, value in tokens.items() if value is not None}
-            )
-            record_detail(
-                "model.finished",
-                dict(
-                    identity,
-                    outcome="success",
-                    duration_ms=milliseconds(metrics.duration) if metrics else None,
-                    ttft_ms=milliseconds(metrics.time_to_first_token) if metrics else None,
-                    **tokens,
-                ),
+            _record_model(
+                stats,
+                identity,
+                outcome="success",
+                tokens=_token_fields(metrics),
+                duration_ms=milliseconds(metrics.duration) if metrics else None,
+                ttft_ms=milliseconds(metrics.time_to_first_token) if metrics else None,
                 end=time_ns() - int((perf_counter() - end) * 1e9) if end else None,
             )
         # 最后一条仍是本轮助手消息时，模型已返回，执行工具中断不能多算一轮。
         completed = len(messages) > offset and messages[-1].role == model.assistant_message_role
         if failure and not completed:
-            stats.model_calls += 1
-            record_detail(
-                "model.finished",
-                dict(
-                    identity,
-                    # 多轮失败时 Agno 缺少最后一轮计时，不能算上前几轮和工具耗时。
-                    duration_ms=(
-                        milliseconds(perf_counter() - started) if len(messages) == offset else None
-                    ),
-                    outcome=outcome,
-                    error_code=failure,
-                    status=status if isinstance(status, int) else None,
+            _record_model(
+                stats,
+                identity,
+                # 多轮失败时 Agno 缺少最后一轮计时，不能算上前几轮和工具耗时。
+                duration_ms=(
+                    milliseconds(perf_counter() - started) if len(messages) == offset else None
                 ),
+                outcome=outcome,
+                error_code=failure,
+                status=status if isinstance(status, int) else None,
             )
 
 
@@ -137,7 +178,7 @@ class ObservedModel:
     async def arun_function_calls(self, function_calls, *args, **kwargs):
         # 生成器工具返回后还要迭代，Agno 在迭代结束时才报告真实结果。
         stats = active_run.get()
-        # 同批调用属于同一组件。只取 SDK 装配时绑定的 ID，不读取工具参数。
+        # 同批调用属于同一组件。技能名仅取自该组件已绑定的技能，不记录调用参数。
         owner = None
         if function_calls:
             bound = function_calls[0].function
@@ -154,11 +195,24 @@ class ObservedModel:
                             stats.tool_calls += 1
                             pending[key].append(perf_counter())
                         elif event.event == ModelResponseEvent.tool_call_completed and pending[key]:
+                            skill = None
+                            if tool.tool_name == "get_skill_instructions" and getattr(
+                                owner, "skills", None
+                            ):
+                                requested = (tool.tool_args or {}).get("skill_name")
+                                if isinstance(requested, str):
+                                    skill = owner.skills.get_skill(requested)
                             stats.tool(
                                 component_id,
                                 tool.tool_name,
-                                "error" if tool.tool_call_error else "success",
+                                (
+                                    "error"
+                                    if tool.tool_call_error
+                                    or (tool.tool_name == "get_skill_instructions" and not skill)
+                                    else "success"
+                                ),
                                 pending[key].popleft(),
+                                skill=skill.name if skill else None,
                             )
                 yield event
         except (asyncio.CancelledError, GeneratorExit):

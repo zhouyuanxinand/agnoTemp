@@ -40,6 +40,10 @@ uv run --locked python -m app.main
 
 规则可直接计算时优先用函数。需要独立 HTTP 接口时，在 `app/api/` 定义带输入输出模型的 FastAPI 路由，在 [api_router](app/api/routes.py) 返回前挂载，使用避开[保留路径](../README.md#agent-id)和已注册入口的固定地址。沿用服务鉴权和 `X-Correlation-ID`，需要页面调用时核对[同源代理](../frontend/README.md#自定义接口代理)。无需填充 `ENTRIES`。普通路由不会自动出现在调试台、获得 Agno 运行控制或产生 `run.finished`。
 
+- 新普通路由用 `/api/<领域>/<复数资源>`，必要时追加 `/{resource_id}`。路径用小写英文和连字符，Python 函数名、查询参数与新业务 JSON 字段用 `snake_case`。用 HTTP 方法表示读写，OpenAPI 使用唯一的动词加资源 `operation_id`（如 `getItem`），并给出中文 `summary`。保留现有字段别名、Agno 原生协议、`/api/<id>` 和平台 `/api/v1/`。启动时检查页面前缀占用、同方法重复路径（含只换参数名）和重复操作名。
+- 命中的普通 `/api/` 路由自动记录 HTTP 元数据，健康、平台诊断和注册入口不重复采集。根节点 `http.request` 按方法与路径模板命名，`entry_kind=api`、`protocol=http`。HTTP 状态和耗时在请求结束时记录，不采集查询值、路径实参或请求正文。自定义前缀沿用 HTTP 访问日志。
+- 直调供应商 SDK 时用 `from app.models import model_call`，以 `with model_call(model_id) as usage:` 包住一次调用。使用静态模型标识，支持时传入 `extra_headers=correlation_headers()`。在上下文退出前调用 `usage(input_tokens=..., output_tokens=..., cache_read_tokens=..., reasoning_tokens=...)`，只传供应商实际返回的非负整数。可省略未上报字段，零值仍保留。使用已接入观测的 Agno 模型时无需再包一层。
+
 在 `backend/tests/` 直接验证成功响应、非法参数 422、启用服务令牌后的未授权 401 及关联头。另从实际客户端验证结果。`platform --expect-entry` 仅检查已登记的平台入口，不能验收普通路由。
 
 `dev` 和 `test` 可使用 `local`。即使注册表为空，`prod` 的[配置校验](app/core/config.py)仍要求 `azure` 或 `openai` 和至少 32 位的独立 `AGENT_API_KEY`，[启动时](app/application.py)仍探测模型服务。若目标环境没有模型账号，应在选型时说明部署限制，另行确认运行方案，保留生产鉴权。
@@ -75,7 +79,7 @@ uv run --locked python -m app.main
 
 ### 单次运行控制
 
-`GET /api/v1/catalog` 返回入口数组，响应禁止缓存。空项目返回 `[]`，不发布运行能力，也不提供取消接口。注册后，清单每项的 `kind`、`protocol`、`json_path` 和 `stream_path` 指明该入口的调用方式。响应头补充服务能力。
+`GET /api/v1/catalog` 返回入口数组，响应禁止缓存。空项目返回 `[]`，不发布运行能力，也不提供取消接口。注册后，清单每项的 `kind`、`protocol`、`json_path` 和 `stream_path` 指明该入口的调用方式。响应头补充服务能力。`HEAD /api/v1/catalog` 返回相同能力头和空响应体，鉴权规则一致。`GET /api/health` 只在开启调试页时声明 `X-Run-Debug: enabled`。
 
 | 响应头 | 含义 |
 | --- | --- |
@@ -152,13 +156,13 @@ OpenAI 兼容模式通过 Agno `OpenAILike` 调用 `POST /chat/completions`，�
 
 [文件日志](app/core/log_files.py)默认写到 `/opt/logs/{appname}/{yyyy-MM-dd}-{序号}.log`，UTC 日切或 20 MiB 滚动，序号从 0 开始。每个请求及模型耗时都写文件，控制台单独按级别过滤。本机并行运行时用 `AGENT_LOG_ROOT` 为各实例指定独立可写目录。Compose 按环境挂载 `backend/logs/app/<环境>/`。查看器按应用名和当前环境过滤，避免混读历史记录。`asyncio.create_task` 继承请求上下文，每个任务单独生成 `task_id`。Azure 和 OpenAI 兼容模型逐轮传递 `X-Correlation-ID`。其他受信任的 HTTP 调用使用 [external_api](app/core/observability.py) 返回的关联头，在上下文中调用 `response.raise_for_status()`。错误仅记固定依赖名称、类型、耗时和可用的状态码。
 
-独立令牌 `AGENT_TRACE_API_KEY` 配合 `AGENT_LOG_VIEWER_ENABLED=true` 可查应用日志。启用元数据采集后配合 `AGENT_TRACE_OVERVIEW_ENABLED=true` 可查看[运行概览和时间轴](../documents/日志与可观测性规范.md#追踪查看页)，不要求内容库。
+独立令牌 `AGENT_TRACE_API_KEY` 配合 `AGENT_LOG_VIEWER_ENABLED=true` 可查应用日志。启用元数据采集后配合 `AGENT_TRACE_OVERVIEW_ENABLED=true` 可查看[运行概览和时间轴](../documents/日志与可观测性规范.md#追踪查看页)。这两项查看功能都独立于运行调试，无需开启内容采集。空项目可查日志和已有元数据，不会为查询新建数据库。
 
 设置 `AGENT_LOG_LEVEL=DEBUG` 可在控制台查看模型、工具和步骤明细。开发与测试环境默认开启元数据追踪。生产环境按需在所选 `.env` 设置 `AGENT_TRACE_ENABLED=true` 并重启。在 `backend/` 运行 `uv run --locked python -m app.core.trace_report` 查看最近 100 次已采样运行。追加 `--by-protocol --by-stage` 按协议查看[各阶段耗时与模型用量](../documents/日志与可观测性规范.md#本机追踪与查询)，或单独使用 `--correlation-id=请求关联ID` 查看一次运行。
 
 追加 `--list --outcome error` 查失败记录，或用 `--list --sort slowest` 查最慢的运行。用 `--trace-id` 复查明细。可选的 `AGENT_REVISION` 和 `AGENT_CONFIG_REVISION` 随当前应用写入生命周期日志、请求日志和公开运行的根 Span。用 `--by-revision` 做[版本对照](../documents/日志与可观测性规范.md#版本对照)，未标记的版本保持未知。
 
-[追踪模块](app/core/tracing.py)为每次公开运行生成 Trace ID，元数据和内容级记录按同一 ID 采样。`service.ready` 的 `trace_enabled` 和 `content_trace_enabled` 分别表示元数据与内容采集状态。执行器在校验和统计完成后写入根环节，按 `run.finished` 区分最终结果和中间环节错误。空注册表、总开关关闭或采样率为 0 时不建库。服务使用独立 Provider，检测到宿主的全局 Provider 或 Agno 插桩时停用本服务的内容采集，不替换或卸载宿主组件。详见[日志与可观测性规范](../documents/日志与可观测性规范.md)和[存储回归用例](tests/test_tracing.py)。
+[追踪模块](app/core/tracing.py)为每次公开运行生成 Trace ID，元数据和内容级记录按同一 ID 采样。`service.ready` 的 `trace_enabled` 和 `content_trace_enabled` 分别表示元数据与内容采集状态。执行器在校验和统计完成后写入根环节，按 `run.finished` 区分最终结果和中间环节错误。既无公开入口也无普通 `/api/` 路由、总开关关闭或采样率为 0 时不建库。服务使用独立 Provider，检测到宿主的全局 Provider 或 Agno 插桩时停用本服务的内容采集，不替换或卸载宿主组件。详见[日志与可观测性规范](../documents/日志与可观测性规范.md)和[存储回归用例](tests/test_tracing.py)。
 
 在总开关开启时，设置 `AGENT_CONTENT_TRACE_ENABLED=true` 才会启用[内容级追踪](../documents/日志与可观测性规范.md#内容级追踪)，保存提示词、模型输出和工具入参与结果。锁定的 OpenInference Agno 插桩为 Agent、Team、Workflow、模型和工具生成带输入输出的 Span。设置独立的 `AGENT_TRACE_API_KEY` 后，由[追踪接口](app/api/traces.py)沿用 Agno 的 `GET /traces`、`GET /traces/{trace_id}` 和 `GET /trace_session_stats` 路径提供查询，另有 `GET /api/v1/traces/lookup` 和 `GET /api/v1/traces/usage` 返回并入的运行指标。设置 `AGENT_TRACE_DB_URL` 时写入 PostgreSQL，否则写入 `logs/traces/<环境>-content.db`。平台在导出前剔除已配置的凭据。内容库连接失败、表结构不兼容或宿主已有插桩时，已开放的查询接口返回 503，其余接口照常可用，见[内容级追踪用例](tests/test_content_tracing.py)。
 
@@ -192,4 +196,4 @@ OpenAI 兼容模式通过 Agno `OpenAILike` 调用 `POST /chat/completions`，�
 | OpenAI 兼容接口和生产启动 | `uv run --locked pytest -q tests/test_openai.py`，仅模拟传输 |
 | 本地生产构建的静态页面 | 先在 `../frontend` 执行 `pnpm install --frozen-lockfile` 和 `pnpm run build`，回到此目录执行 `uv run --locked pytest -q tests/test_ui_assets.py` |
 
-静态页面检查包括 `/home` 跳转到 `/home/index.html`、`/home/` 提供相同页面以及脚本、样式可加载。
+静态页面检查覆盖首页、`/console/` 深链接、`/app/` 预留页面、`/home` 兼容跳转、分块加载以及缺失资源与接口的 404。无前端构建产物时保留 AgentOS 的根接口及其鉴权。

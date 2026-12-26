@@ -24,7 +24,8 @@ from app.core.observability import (
     public_fields,
     request_context,
 )
-from app.harness.execution import require_foreground
+from app.core.tracing import finish_span, start_run
+from app.harness.execution import RunStats, require_foreground
 
 from .control import begin_run
 from .traces import LOGS, OVERVIEW, TIMELINE
@@ -61,14 +62,53 @@ def _trace_path(path: str) -> bool:
     } or path.startswith("/traces/")
 
 
+def business_api(path: str) -> bool:
+    return path.startswith("/api/") and path != "/api/health" and not path.startswith("/api/v1/")
+
+
+async def observe_api(request: HTTPConnection):
+    """在 FastAPI 匹配路由后记录模板。已登记的协议沿用执行器自己的根节点。"""
+    context = request_context.get()
+    path = request.scope["route"].path
+    if not (
+        isinstance(request, Request)
+        and context
+        and context.protocol == "native"
+        and business_api(path)
+        and request.method != "OPTIONS"
+    ):
+        yield
+        return
+    context.protocol = "http"
+    context.content_tracing = False
+    fields = dict(
+        entry_kind="api",
+        entry_id=f"{request.method} {path}",
+        protocol="http",
+        provider=context.provider,
+        **context.revisions,
+    )
+    start_run(fields)
+    context.api_stats = RunStats(fields)
+    with context.api_stats.capture():
+        yield
+
+
 class RequestMiddleware:
     """在最外层同时保护 AgentOS、AG-UI 与业务路由，逐条转发 SSE。"""
 
     def __init__(
-        self, app: ASGIApp, settings: Settings, protocols: dict[str, str], native=None, viewer=False
+        self,
+        app: ASGIApp,
+        settings: Settings,
+        protocols: dict[str, str],
+        native=None,
+        viewer=False,
+        pages=False,
     ):
         self.app = app
         self.key = settings.api_key
+        self.pages = pages
         self.environment = settings.profile
         self.provider = settings.model_provider
         self.revisions = settings.revisions
@@ -82,8 +122,8 @@ class RequestMiddleware:
         )
         self.viewer = viewer and self.trace_key is not None
         self.readers = {
-            OVERVIEW: settings.show_overview and bool(protocols),
-            TIMELINE: settings.show_overview and bool(protocols),
+            OVERVIEW: settings.show_overview,
+            TIMELINE: settings.show_overview,
             LOGS: settings.show_logs,
         }
         self.dashboard_origins = settings.trace_dashboard_origins if self.viewer else ()
@@ -97,8 +137,14 @@ class RequestMiddleware:
         self.protocols = protocols
         self.native = native or {}
 
-    def _authorized(self, path: str, headers: Headers, query: bool) -> bool:
+    def _authorized(self, path: str, headers: Headers, query: bool, method: str | None) -> bool:
         key = self.trace_key if query else self.key
+        if (
+            self.pages
+            and method in {"GET", "HEAD"}
+            and (path == "/" or path.startswith(("/console/", "/app/")))
+        ):
+            return True
         if not key or path in {"/health", "/api/health", "/home"} or path.startswith("/home/"):
             return True
         expected = f"Bearer {key.get_secret_value()}"
@@ -189,7 +235,7 @@ class RequestMiddleware:
                     scope, receive, send_with_id
                 )
                 return
-            if not self._authorized(path, headers, query):
+            if not self._authorized(path, headers, query, scope.get("method")):
                 if scope["type"] == "websocket":
                     status = 403
                     await send({"type": "websocket.close", "code": 1008})
@@ -246,7 +292,8 @@ class RequestMiddleware:
     ) -> None:
         event, level = "http.request.completed", logging.INFO
         reason = {}
-        run = request_context.get().run
+        context = request_context.get()
+        run = context.run
         if run and run.error_code == "RUN_CANCELLED":
             event = "http.request.cancelled"
             reason["error_code"] = "RUN_CANCELLED"
@@ -266,9 +313,7 @@ class RequestMiddleware:
                 reason["error_code"] = "INPUT_VALIDATION_FAILED"
         elif scope["path"] in {"/health", "/api/health"} and not self.log_health_checks:
             level = logging.DEBUG
-        log_event(
-            event,
-            level=level,
+        fields = dict(
             method=scope.get("method", "WS"),
             route=getattr(scope.get("route"), "path", "unmatched"),
             gateway_id=gateway_id,
@@ -276,3 +321,13 @@ class RequestMiddleware:
             duration_ms=round((perf_counter() - started) * 1000, 1),
             **reason,
         )
+        if stats := context.api_stats:
+            if event == "http.request.cancelled":
+                outcome = "cancelled"
+            elif status == 504:
+                outcome = "timeout"
+            else:
+                outcome = "success" if event == "http.request.completed" else "error"
+            fields.update(stats.identity, outcome=outcome, **stats.totals())
+            finish_span(context.run_span, fields)
+        log_event(event, level=level, **fields)

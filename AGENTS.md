@@ -40,10 +40,11 @@ Agno 运行时技能单独放在 [backend/app/skills/](backend/app/skills/)，�
 
 ## 交付边界
 
-- 在[注册表](backend/app/registry.py)显式登记公开组件，首个入口触发 AgentOS 装配。内部成员与步骤不自动发布。调试台读取服务端清单，按需定制前端。普通 API 单独验证[生产限制](backend/README.md#普通-api)和调用方。
+- 在[注册表](backend/app/registry.py)显式登记公开组件，首个入口触发 AgentOS 装配。内部成员与步骤不自动发布。运行调试按需开启，与首页、日志与观测独立。普通 API 单独验证[生产限制](backend/README.md#普通-api)和调用方。
+- 按[页面与接口命名](README.md#页面与接口命名)规划地址。首页 `/`、业务页面 `/app/`、控制台 `/console/`、平台 API `/api/v1/` 各用自己的前缀。核对浏览器深链接、刷新、后退与前进。保留现有协议与调用方兼容路径。
 - 字段变化同步 Pydantic、提示词、离线规则、适用的 Zod 与组件、接口用例及手册。每个入口独立填写[接口样例](tests/integration/smoke.py)和[页面预期](frontend/tests/previewCases.ts)，运行后端注册表测试。入口专属测试按需放入两端的 `tests/entries/`，通用探针不依赖业务 ID。
 - 按确认范围逐项[验收](tests/README.md#本机平台验收)，用 `--expect-entry` 传入必交 ID，禁止从实现反推。为每个 `Sample` 声明只读或验证写入隔离。跨端检查放在 `tests/integration/`，独立评测的合成 JSONL 放在 `tests/evals/`。独立核对下载原件、目标状态或可见结果。必验项失败、受阻或未验证时禁止宣称通过。
-- 复用公共执行器与[日志规范](documents/日志与可观测性规范.md)。用 `X-Correlation-ID` 联查，执行终态看 `run.finished`。日志和元数据限白名单，禁止记录用户标识、凭据、输入输出和工具参数。内容级追踪须显式开启，查看需独立令牌。限制访问与保留期。
+- 复用公共执行器与[日志规范](documents/日志与可观测性规范.md)。用 `X-Correlation-ID` 联查，公开运行终态看 `run.finished`，普通 API 核对 `http.request.*` 和状态码。日志和元数据限白名单，禁止记录用户标识、凭据、输入输出和工具参数。内容级追踪须显式开启，查看需独立令牌。限制访问与保留期。
 - 调整配置核对[三种启动方式](README.md#启动方式与配置来源)。更换供应商同步适配、生产探测、健康契约及页面。自动验收仅用免令牌 `local`，云模型另行授权。
 - 禁止提交真实 `.env`、`*.openai.local.yml`、密钥、令牌、业务原文、依赖、构建产物和镜像归档。只提交空密钥示例。日志、追踪库、数据库旁文件与私有资源不得进入任何待推送提交。启用[Git 钩子](tests/README.md#新克隆启用保护)，检查 `git diff --cached --check`、`git diff --cached --stat` 和 `uv run python scripts/check_artifacts.py`。发现私有文件停止发布，只列路径，保留原件。
 - 本机参考资料和个人工具配置不进入 Git、开发包或独立服务。`.codex/` 与 `.githooks/` 仅共享 `.codex/hooks.json`、`.githooks/pre-commit` 和 `.githooks/pre-push`。开发包从已验证的 Git 提交导出。

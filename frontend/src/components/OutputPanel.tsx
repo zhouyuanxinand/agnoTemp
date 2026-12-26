@@ -1,3 +1,4 @@
+import { formatDuration } from './duration'
 import { CheckCircleFilled, ClockCircleOutlined, CopyOutlined, DownOutlined, NodeIndexOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Spin, Tabs, Tooltip, Typography } from 'antd'
 import { useState } from 'react'
@@ -72,7 +73,7 @@ function RunFooter({ run, protocol, profile, onTrace }: Pick<Props, 'run' | 'pro
     <footer>
       <div className="run-meta" aria-live="polite">
         {run.status === 'completed' && <span className="succeeded"><CheckCircleFilled /> 已完成</span>}
-        {run.duration !== undefined && <span><ClockCircleOutlined /> {run.duration} ms</span>}
+        {run.duration !== undefined && <span><ClockCircleOutlined /> {formatDuration(run.duration)}</span>}
         {run.id ? <div className="run-actions">
           <Typography.Text className="trace" title={run.id} copyable={{ text: run.id }}>
             ID {run.id.slice(0, 8)}
@@ -90,11 +91,11 @@ function RunFooter({ run, protocol, profile, onTrace }: Pick<Props, 'run' | 'pro
             <div><dt>响应状态</dt><dd>{run.httpStatus ? 'HTTP ' + run.httpStatus : '未收到响应头'}</dd></div>
             {run.connection && <div><dt>连接状态</dt><dd>{connections[run.connection]}</dd></div>}
             <div><dt>客户端结果</dt><dd>{run.stopped ? '已停止接收' : resultNames[run.status]}</dd></div>
-            <div><dt>客户端耗时</dt><dd>{run.duration} ms</dd></div>
-            {run.headersMs !== undefined && <div><dt>响应头耗时</dt><dd>{run.headersMs} ms</dd></div>}
-            {run.firstEventMs !== undefined && <div><dt>首个事件</dt><dd>{run.firstEventMs} ms</dd></div>}
+            <div><dt>客户端耗时</dt><dd>{formatDuration(run.duration)}</dd></div>
+            {run.headersMs !== undefined && <div><dt>响应头耗时</dt><dd>{formatDuration(run.headersMs)}</dd></div>}
+            {run.firstEventMs !== undefined && <div><dt>首个事件</dt><dd>{formatDuration(run.firstEventMs)}</dd></div>}
             {run.firstContentMs !== undefined &&
-              <div><dt>首段内容</dt><dd>{run.firstContentMs} ms</dd></div>}
+              <div><dt>首段内容</dt><dd>{formatDuration(run.firstContentMs)}</dd></div>}
             {protocol !== 'json' && <div><dt>文本分片</dt><dd>{run.chunks}</dd></div>}
             {protocol !== 'json' && <div><dt>心跳次数</dt><dd>{run.heartbeats}</dd></div>}
           </dl>
@@ -120,7 +121,7 @@ function RunFooter({ run, protocol, profile, onTrace }: Pick<Props, 'run' | 'pro
                 如有 <code>run.started</code>，再核对 <code>run.finished</code>。</p>
               : <p>服务日志写在启动后端的终端，容器部署用 <code>docker compose logs agent</code> 查看。
                 按 <code>correlation_id</code> 检索，查看 <code>run.finished</code> 的运行结果。</p>}
-            <p>点击「查看追踪」打开本次运行的调用过程和输入输出。下面的命令在 <code>backend/</code> 目录执行，
+            <p>点击「查看追踪」按已开放的权限排查本次运行。下面的命令在 <code>backend/</code> 目录执行，
               按请求 ID 列出各环节的耗时和用量。</p>
             <Typography.Text className="trace-command" copyable={{ text: command }}>{command}</Typography.Text>
           </>}
@@ -174,7 +175,7 @@ export function OutputPanel({ run, profile, protocol, tab, onTab, onTrace }: Pro
                 {run.events.map((event, index) => (
                   <li key={index}>
                     <code>{event.type}</code>
-                    <small>+{event.offsetMs} ms</small>
+                    <small>+{formatDuration(event.offsetMs)}</small>
                     {event.stepName && <span>{event.stepId && event.stepId + ' · '}{event.stepName}</span>}
                   </li>
                 ))}

@@ -307,11 +307,15 @@ async def test_streaming_keeps_instrumentor_when_content_tracing_enabled(
             headers={"X-Correlation-ID": "stream-01"},
         )
         assert "RUN_FINISHED" in reply.text
+        # 从时间轴直达内容详情，不应依赖先打开列表或按请求 ID 查询来刷新批次。
+        trace_id = service_logs("run.finished")[0]["trace_id"]
+        detail = await view(client, "/traces/" + trace_id)
+        assert detail.status_code == 200 and detail.json()["trace_id"] == trace_id
         found = await view(client, "/api/v1/traces/lookup", params={"correlation_id": "stream-01"})
         assert found.status_code == 200 and found.json()["entry_id"] == "probe"
         # AG-UI 回传原标识，追踪与运行日志只保留 UUID。
         assert '"run"' in reply.text
-        detail = await view(client, "/traces/" + found.json()["trace_id"])
+        assert found.json()["trace_id"] == trace_id
         assert "run_id" not in detail.json() and "run_id" not in found.json()
         assert "run_id" not in service_logs("run.finished")[0]
     assert service_logs("tracing.agno_disabled") == []

@@ -1,6 +1,6 @@
 # 中航 Agent 开发包
 
-使用 Agno 开发单 Agent、Team、Workflow 和组合应用。调试台根据后端注册表展示可运行入口。默认 `dev + local`，空项目无需模型密钥或数据库。
+使用 Agno 开发单 Agent、Team、Workflow 和组合应用。默认 `dev + local`，无业务入口、无需模型密钥或数据库。运行调试、请求日志和追踪查看独立开启。
 
 拿到 PRD 后，先按[选型指南](documents/需求分析与架构选型指南.md)确定执行方式、权限与验收标准，确认后再开发。
 
@@ -63,7 +63,7 @@ docker compose up --build --wait --wait-timeout 100
 docker compose ps
 ```
 
-打开[调试台](http://127.0.0.1:7777/home/index.html)。首次启动显示「尚未接入 Agent」，[健康检查](http://127.0.0.1:7777/api/health)返回 `status=ok`，未开启鉴权时 [入口清单](http://127.0.0.1:7777/api/v1/catalog)返回 `[]`。这是可用的空项目。
+打开[服务首页](http://127.0.0.1:7777/)。首次启动显示「Agent 服务已就绪」，[健康检查](http://127.0.0.1:7777/api/health)返回 `status=ok`，未开启鉴权时[入口清单](http://127.0.0.1:7777/api/v1/catalog)返回 `[]`。
 
 执行 `docker compose down` 停止服务。若要同时运行本机后端，先设置 `AGENT_HTTP_PORT` 更改容器映射端口。
 
@@ -94,12 +94,26 @@ pnpm install --frozen-lockfile
 pnpm run dev
 ```
 
-打开 [Vite 调试台](http://127.0.0.1:5173/home/) 或 [FastAPI 文档](http://127.0.0.1:7777/docs)。Vite 默认将 API 请求转发至 `127.0.0.1:7777`。浏览器打不开调试台时，先确认端口未被系统占用，见 [Windows 端口被系统保留](frontend/README.md#windows-端口被系统保留)。
+打开 [Vite 首页](http://127.0.0.1:5173/) 或 [FastAPI 文档](http://127.0.0.1:7777/docs)。Vite 默认将 API 请求转发至 `127.0.0.1:7777`。浏览器打不开页面时，先确认端口未被系统占用，见 [Windows 端口被系统保留](frontend/README.md#windows-端口被系统保留)。
+
+### 页面与接口命名
+
+| 页面地址 | 用途 |
+| --- | --- |
+| `/` | 默认服务首页。业务项目可替换首页，在 `/app/<资源>` 增加业务页面 |
+| `/console/playground` | 运行调试，按需开启 |
+| `/console/traces`、`/console/traces/<trace_id>` | 运行概览、最近调用与单次时间轴 |
+| `/console/logs?date=2026-12-25&correlation_id=check-01` | 按 UTC 日期和请求 ID 查日志，筛选项可省略 |
+| `/console/content-traces` | 已授权的内容追踪和原生调用树 |
+
+本机需要运行调试时，在 `backend/app/config/dev.env` 设置 `AGENT_WORKBENCH_ENABLED=true` 并重启后端。若文件不存在，先复制同目录下的 `dev.env.example`。打开[运行调试](http://127.0.0.1:5173/console/playground)，未注册时显示「尚未接入 Agent」。所有环境默认隐藏调试。开关只控制页面，不改变接口和查看权限。
+
+页面使用浏览器 History，路径用小写英文和连字符。新普通 API 使用 `/api/<领域>/<复数资源>`，平台接口保留 `/api/v1/`。已发布的 Agno 和注册入口协议保持原样。详见[页面路由](frontend/README.md#页面路由)和[普通 API](backend/README.md#普通-api)。
 
 本地调试时，先从请求 ID 查起。
 
-- **服务日志**写在启动后端的终端一，每行一个 JSON 对象。用响应头里的请求 ID（`X-Correlation-ID`）在其中查找同值的 `correlation_id`，运行结果以 `run.finished` 为准。
-- **元数据追踪**记录耗时、用量和调用次数。注册入口后，在「运行诊断」中复制查询命令，到 `backend/` 目录执行。
+- **服务日志**写在启动后端的终端一，每行一个 JSON 对象。用响应头里的请求 ID（`X-Correlation-ID`）在其中查找同值的 `correlation_id`，公开入口以 `run.finished` 为准，普通 API 核对 `http.request.*` 和状态码。
+- **元数据追踪**记录耗时、用量和调用次数。可按需开启[日志与观测](documents/日志与可观测性规范.md#追踪查看页)，也可在 `backend/` 运行只读查询命令。
 
 默认不保存输入输出。若需查看提示词、模型输出和工具调用内容，先在受控环境[配置内容级追踪和查看令牌](documents/Agent开发操作手册.md#跟踪一次调用)。排查步骤见[按请求排查](documents/日志与可观测性规范.md#按请求排查)。
 
@@ -140,7 +154,7 @@ agnoTemp/
 │   │   ├── app/         应用入口、主题和语言
 │   │   ├── api/         HTTP、AG-UI、步骤流与追踪查询
 │   │   ├── features/    入口清单与可选展示组件
-│   │   ├── pages/       调试台
+│   │   ├── pages/       运行调试页面
 │   │   ├── components/  共用界面组件
 │   │   ├── hooks/       连接和运行状态
 │   │   └── styles/      页面样式
@@ -242,8 +256,9 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 
 | 可用时机 | 接口 | 用途 |
 | --- | --- | --- |
-| 启动后 | `GET /api/health` | 状态、环境、模型提供方、是否需要令牌 |
+| 启动后 | `GET /api/health` | 状态、环境、模型提供方、是否需要令牌。开启调试后附 `X-Run-Debug: enabled` |
 | 启动后 | `GET /health`、`GET /api/v1/catalog` | 存活检查、调试台公开入口清单 |
+| 启动后 | `HEAD /api/v1/catalog` | 仅查询清单能力头，与 GET 同鉴权，无响应体 |
 | 启动后 | `GET /agents`、`GET /teams`、`GET /workflows` | 各类顶层组件的原生清单 |
 | 非生产环境 | `GET /docs`、`GET /openapi.json` | 当前实例的接口文档与契约 |
 | 注册后 | `POST /api/<id>` | JSON 请求，返回通过输出校验的对象 |
@@ -269,9 +284,9 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 
 后端以 UTF-8 JSON Lines 记录每个请求和模型延迟，同一请求用 `correlation_id` 联查，异步任务另有 `task_id`。应用日志写入 `/opt/logs/{appname}/{yyyy-MM-dd}-{序号}.log`，按 UTC 日期或单文件 20 MiB 切分，每天从 0 开始。Compose 按环境持久化到 `backend/logs/app/<环境>/`，日志查看器仅返回当前应用和环境的记录。生产直接运行镜像时[显式挂载日志](documents/Agent开发操作手册.md#生产配置与离线交付)。Team 委派和并行步骤共用请求时限，各组件分别限制工具调用次数。排查同名工具时，在 DEBUG 日志或本机追踪中按 `component_id` 和 `tool_name` 核对调用方。
 
-在所选 `backend/app/config/<环境>.env` 设置独立的 `AGENT_TRACE_API_KEY`，按需开启 `AGENT_LOG_VIEWER_ENABLED=true` 和 `AGENT_TRACE_OVERVIEW_ENABLED=true`。重启后在「追踪查看」按日期、请求 ID 查[原始日志与调用时间轴](documents/日志与可观测性规范.md#追踪查看页)。两项查看默认关闭，均无需开启正文采集。
+在所选 `backend/app/config/<环境>.env` 设置独立的 `AGENT_TRACE_API_KEY`，按需开启 `AGENT_LOG_VIEWER_ENABLED=true` 和 `AGENT_TRACE_OVERVIEW_ENABLED=true`。重启后从首页进入「日志与观测」，按日期、请求 ID 查[原始日志与调用时间轴](documents/日志与可观测性规范.md#追踪查看页)。两项查看默认关闭，均可独立于运行调试和正文采集使用。
 
-注册公开入口后，开发和测试环境默认开启[元数据追踪](documents/日志与可观测性规范.md#本机追踪与查询)，生产环境默认关闭。`AGENT_TRACE_ENABLED` 控制总开关，`AGENT_TRACE_SAMPLE_RATE` 按运行采样，取值 0 到 1，默认 1。总开关关闭、采样率为 0 或未注册入口时不建库。
+注册公开入口或接入普通 `/api/` 路由后，开发和测试环境默认开启[元数据追踪](documents/日志与可观测性规范.md#本机追踪与查询)，生产环境默认关闭。`AGENT_TRACE_ENABLED` 控制总开关，`AGENT_TRACE_SAMPLE_RATE` 按运行采样，取值 0 到 1，默认 1。总开关关闭、采样率为 0 或两类入口都为空时不建库。
 
 没有请求 ID 时，在 `backend/` 执行 `uv run --locked python -m app.core.trace_report --profile dev --list --sort slowest --limit 5`，用返回的 `trace_id` [定位具体环节](documents/日志与可观测性规范.md#本机追踪与查询)。同一服务版本有多个部署时，可用 `AGENT_REVISION` 和 `AGENT_CONFIG_REVISION` [标记构建与配置](documents/日志与可观测性规范.md#版本对照)。
 
@@ -285,12 +300,12 @@ Compose 从宿主终端或项目根目录的 `.env` 解析 `SPRING_PROFILES_ACTI
 
 ID 以小写字母开头，单词由小写字母或数字组成，用单个下划线分隔。前后端和评测工具共用[命名规则与保留字](backend/app/resources/agent_id.json)。`secret`、`secrets`、`credentials` 会使同名页面或评测文件命中凭据过滤规则，已列为保留名称。`secret_review` 这类完整名称可用。
 
-业务路由优先使用 `/api/<id>`。自定义路径使用原文，支持中文，避免预先编码。须避开平台及框架保留的根路径和子路径，包括 `/metrics`、`/traces` 和 `/trace_session_stats`。例如 `/api/metrics` 可用，`/metrics/report` 会被拒绝。调试台以 ID 区分同名入口。
+注册入口 JSON 路由优先使用 `/api/<id>`。自定义路径使用原文，支持中文，避免预先编码。须避开平台及框架保留的根路径和子路径，包括 `/app`、`/console`、`/home`、`/api/v1`、`/metrics`、`/traces` 和 `/trace_session_stats`。例如 `/api/metrics` 可用，`/metrics/report` 会被拒绝。调试台以 ID 区分同名入口。
 
 `<id>` 表示公开入口标识。一个项目可以只发布一个入口，内部复用多个成员、函数和技能。
 
 1. 选择 `agents/`、`teams/` 或 `workflows/` 中的单文件或业务包，把定义加入[注册表](backend/app/registry.py)的 `ENTRIES`。
-2. 重启后端，在调试台刷新入口。需要专用展示时才添加 `frontend/src/features/<id>.feature.tsx` 或 `<id>/index.tsx`。自定义同源路径时同步[代理配置](frontend/README.md#自定义接口代理)。
+2. 按需打开[运行调试](#页面与接口命名)，重启后端并刷新入口。需要专用展示时才添加 `frontend/src/features/<id>.feature.tsx` 或 `<id>/index.tsx`。自定义同源路径时同步[代理配置](frontend/README.md#自定义接口代理)。
 3. 补齐[接口验收](tests/integration/smoke.py)和[页面预期](frontend/tests/previewCases.ts)。完整开发、调试和部署流程见[操作手册](documents/Agent开发操作手册.md)。
 
 ### 资源交付范围

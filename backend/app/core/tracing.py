@@ -104,8 +104,8 @@ class _LocalExporter(DatabaseSpanExporter):
 
 
 @asynccontextmanager
-async def trace_store(settings: Settings, *, has_entries: bool):
-    if not (has_entries and settings.trace_enabled and settings.trace_sample_rate):
+async def trace_store(settings: Settings, *, has_sources: bool):
+    if not (has_sources and settings.trace_enabled and settings.trace_sample_rate):
         yield None
         return
 
@@ -153,13 +153,15 @@ def start_run(fields: dict) -> Span | None:
         "service.version": project["version"],
         "environment": context.environment,
         "correlation_id": context.correlation_id,
-        f"agno.{kind}.id": fields["entry_id"],
     }
+    if kind != "api":
+        attributes[f"agno.{kind}.id"] = fields["entry_id"]
     upstream = get_current_span().get_span_context()
     if upstream.is_valid:
         attributes["upstream_trace_id"] = f"{upstream.trace_id:032x}"
     # 各次公开运行独立采样，避免同一上游请求中的多个入口互相覆盖。
-    root = context.tracer.start_span(f"{kind}.run", context=Context(), attributes=attributes)
+    name = "http.request" if kind == "api" else f"{kind}.run"
+    root = context.tracer.start_span(name, context=Context(), attributes=attributes)
     context.run_trace_id = root.get_span_context().trace_id
     if root.is_recording():
         context.run_span = root
@@ -536,8 +538,6 @@ def find_trace(
         return None
     if trace_id is not None and not re.fullmatch(r"[a-f0-9]{32}", trace_id):
         return None
-    if correlation_id is not None:
-        flush_content()
     engine = db.db_engine
     postgres = engine.dialect.name == "postgresql"
     # Agno 的 PostgreSQL 后端默认把表建在独立的 Schema 中，查询时需要带上。

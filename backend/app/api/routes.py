@@ -42,9 +42,11 @@ def api_router(settings: Settings, registry: list[Entry]) -> APIRouter:
     router = APIRouter(tags=["平台"])
     items = [entry.catalog_item() for entry in registry]
 
-    @router.get("/api/health")
-    async def health():
+    @router.get("/api/health", summary="查询服务状态")
+    async def health(response: Response):
         """返回服务状态、环境、模型提供方及鉴权要求。"""
+        if settings.workbench_enabled:
+            response.headers["X-Run-Debug"] = "enabled"
         return {
             "status": "ok",
             "profile": settings.profile,
@@ -52,16 +54,14 @@ def api_router(settings: Settings, registry: list[Entry]) -> APIRouter:
             "auth_required": settings.api_key is not None,
         }
 
-    @router.get("/api/v1/catalog")
-    async def catalog(response: Response) -> list[CatalogItem]:
-        """按注册顺序返回调试台所需的公开入口，不暴露内部模型与凭据。"""
+    def capabilities(response: Response) -> None:
         response.headers["Cache-Control"] = "no-store"
         if settings.show_logs:
             response.headers["X-Log-Viewer"] = "bearer"
+        if settings.show_overview:
+            response.headers["X-Trace-Overview"] = "bearer"
         if items:
             response.headers["X-Run-Control"] = "cancel-v1"
-            if settings.show_overview:
-                response.headers["X-Trace-Overview"] = "bearer"
             if settings.collect_content and settings.trace_api_key:
                 response.headers["X-Trace-Viewer"] = "bearer"
             features = ["keepalive"]
@@ -69,6 +69,17 @@ def api_router(settings: Settings, registry: list[Entry]) -> APIRouter:
                 features.append("step-id")
             response.headers["X-Stream-Features"] = ", ".join(features)
             response.headers["X-Run-Timeout-Seconds"] = str(settings.run_timeout_seconds or "off")
+
+    @router.head("/api/v1/catalog", operation_id="getCatalogCapabilities", summary="查询可用能力")
+    async def catalog_headers():
+        response = Response()
+        capabilities(response)
+        return response
+
+    @router.get("/api/v1/catalog", summary="获取公开入口清单")
+    async def catalog(response: Response) -> list[CatalogItem]:
+        """按注册顺序返回调试台所需的公开入口，不暴露内部模型与凭据。"""
+        capabilities(response)
         return items
 
     for entry in registry:

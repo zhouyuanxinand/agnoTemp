@@ -7,11 +7,12 @@ const providers = { local: '本地模型', azure: 'Azure', openai: 'OpenAI 兼�
 
 export type WorkspaceView = 'run' | 'trace'
 
-export function Connection({ connection, retry, running = false, view, onView }: {
+export function Connection({ connection, retry, running = false, view, onView, home, observing }: {
   connection: ConnectionState
   retry: () => void
   running?: boolean
-  // 空项目显式启用日志查看后也可排查启动和 HTTP 请求。
+  home?: () => void
+  observing: boolean
   view?: WorkspaceView
   onView?: (view: WorkspaceView) => void
 }) {
@@ -25,9 +26,10 @@ export function Connection({ connection, retry, running = false, view, onView }:
             <path d="M17 25h12l-6.2-10.6-2.4 4.1 1.6 2.8h-2.8Z" fill="#a5efcf" />
           </svg>
           <strong>中航 Agent</strong>
-          <span className="nav-label">调试工作台</span>
+          <span className="nav-label">{observing ? '日志与观测' : view ? '调试工作台' : '服务首页'}</span>
         </div>
         <div className="connection">
+          {home && <Button type="text" onClick={home}>返回首页</Button>}
           {view && onView && (
             <Segmented<WorkspaceView> aria-label="工作区视图" value={view} onChange={onView} options={[
               { value: 'run', label: '运行调试', icon: <PlayCircleOutlined aria-hidden="true" /> },
@@ -43,7 +45,7 @@ export function Connection({ connection, retry, running = false, view, onView }:
                 <i className="dot" />
                 {profiles[connection.health.profile]} · {providers[connection.health.provider]}
               </span>
-              {connection.state === 'ready' &&
+              {connection.state === 'ready' && !observing &&
                 <Button aria-label="刷新入口" title={running ? '运行结束后可刷新入口' : '刷新入口'} type="text" disabled={running}
                   icon={<ReloadOutlined />} onClick={retry} />}
               {connection.health.profile !== 'prod' && !connection.health.auth_required &&

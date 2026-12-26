@@ -17,7 +17,7 @@ from .profile import select_profile
 
 _STAGE_FIELDS = {
     "model.finished": ("component_id", "provider", "model_id"),
-    "tool.finished": ("component_id", "tool_name"),
+    "tool.finished": ("component_id", "tool_name", "skill_name"),
     "workflow.step.finished": ("step_name",),
 }
 _TOKENS = ("input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens")

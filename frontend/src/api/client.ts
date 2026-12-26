@@ -5,7 +5,8 @@ import { readEventStream } from './stream'
 export async function getHealth(signal: AbortSignal): Promise<Health> {
   const response = await fetch('/api/health', { signal, cache: 'no-store' })
   if (!response.ok) throw new Error('健康检查未通过')
-  return healthSchema.parse(await response.json())
+  return { ...healthSchema.parse(await response.json()),
+    workbenchEnabled: response.headers.get('X-Run-Debug') === 'enabled' }
 }
 
 export class Unauthorized extends Error {
@@ -26,14 +27,14 @@ function responseId(response: Response, name: keyof typeof idFormats, token: str
   return value && value !== token && value !== key && idFormats[name].test(value) ? value : undefined
 }
 
-export async function getCatalog(signal: AbortSignal, token: string) {
+export async function getCatalog(signal: AbortSignal, token: string, method: 'GET' | 'HEAD' = 'GET') {
   const response = await fetch('/api/v1/catalog', {
-    signal, cache: 'no-store', redirect: 'error',
+    method, signal, cache: 'no-store', redirect: 'error',
     headers: token ? { Authorization: 'Bearer ' + token } : {},
   })
   if (response.status === 401) throw new Unauthorized(responseId(response, 'X-Correlation-ID', token))
   if (!response.ok) throw new Error('获取入口清单失败')
-  const items: unknown = await response.json()
+  const items: unknown = method === 'HEAD' ? [] : await response.json()
   return { items, capabilities: readCapabilities(response.headers) }
 }
 

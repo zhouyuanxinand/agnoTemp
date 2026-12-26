@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installLayoutMocks } from './dom'
 import { traceUsageSchema } from '../src/api/traces'
 import { App } from '../src/app/App'
+import { pagePath, readPage } from '../src/app/routes'
+import { formatDuration } from '../src/components/duration'
 
 vi.mock('../src/features/agents', () => ({ agents: [] }))
 
@@ -69,7 +71,11 @@ beforeEach(() => {
     if (url.pathname === '/traces' && !url.search) return Promise.resolve(Response.json([]))
     return Promise.resolve(handle(url.pathname + url.search, init) ?? Response.json({}, { status: 500 }))
   })
-  vi.stubGlobal('fetch', request)
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    const response = await request(input, init)
+    if (input === '/api/health' && location.pathname === '/console/playground') response.headers.set('X-Run-Debug', 'enabled')
+    return response
+  })
   installLayoutMocks()
 })
 afterEach(cleanup)
@@ -99,6 +105,7 @@ function tracing(options: { list?: number | 'invalid'; usage?: false | 401 | 503
 }
 
 async function setup() {
+  history.replaceState(null, '', '/console/playground')
   const user = userEvent.setup()
   render(<App />)
   await screen.findByText(/开发环境/)
@@ -116,6 +123,100 @@ async function openTraces(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('追踪查看页', () => {
+  it('首页默认隐藏运行调试，直接进入观测只查能力头，返回不泄露令牌', async () => {
+    history.replaceState(null, '', '/')
+    catalog = Response.json([entry], { headers: { 'X-Log-Viewer': 'bearer' } })
+    serve(url => url.startsWith('/api/v1/traces/logs')
+      ? Response.json({ items: [], date: '2026-12-25', next: null }) : undefined)
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: '日志与观测' }))
+    expect(location.pathname).toBe('/console/logs')
+    expect(screen.queryByText('运行调试')).toBeNull()
+    expect(request.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ['/api/health', undefined], ['/api/v1/catalog', 'HEAD'],
+    ])
+    fireEvent.change(screen.getByLabelText('追踪查看令牌'), { target: { value: 'viewer-key' } })
+    await user.click(screen.getByRole('button', { name: '打开追踪' }))
+    await screen.findByText(/没有日志/)
+    fireEvent.change(screen.getByLabelText('查询请求 ID'), { target: { value: 'viewer-key' } })
+    await user.click(screen.getByRole('button', { name: '查询' }))
+    expect(location.href).not.toContain('viewer-key')
+    expect(urls().join(' ')).not.toContain('viewer-key')
+    act(() => history.back())
+    await screen.findByRole('heading', { name: 'Agent 服务已就绪' })
+    act(() => history.forward())
+    await screen.findByRole('region', { name: '原始日志' })
+    expect(screen.queryByText('运行调试')).toBeNull()
+    expect(urls().filter(url => url.includes('/catalog'))).toHaveLength(1)
+  })
+
+  it('直接打开同一请求的指定追踪，显示普通 API、轮次、Skill 和上报的零值', async () => {
+    history.replaceState(null, '', '/console/traces/' + traceId + '?token=private')
+    catalog = Response.json([], { headers: { 'X-Trace-Overview': 'bearer', 'X-Log-Viewer': 'bearer' } })
+    const root = { ...usage, entry_kind: 'api', entry_id: 'POST /api/items/{id}', protocol: 'http',
+      status: 200, model_calls: 1, duration_ms: 8393, end_time: end }
+    serve(url => {
+      if (url.startsWith('/api/v1/traces/overview')) return Response.json({
+        items: [{ ...root, trace_id: otherId }, root], store: 'ready', has_more: false, runs: 2,
+        totals: { success: 2, ttft_samples: 0 }, bucket_seconds: 60, buckets: [], stages: [], entries: [], errors: {},
+      })
+      if (url === '/api/v1/traces/timeline?trace_id=' + traceId) return Response.json([
+        { ...root, name: 'http.request', parent_span_id: null, span_id: 'p', start_time: start, offset_ms: 0 },
+        { name: 'model.finished', model_id: 'local', model_round: 1, trace_id: traceId, parent_span_id: 'p', span_id: 'm',
+          input_tokens: 0, duration_ms: 1210, start_time: start, offset_ms: 0 },
+        { name: 'tool.finished', tool_name: 'get_skill_instructions', skill_name: 'skill-a', trace_id: traceId,
+          parent_span_id: 'p', span_id: 't', duration_ms: 3.86, start_time: start, offset_ms: 1300 },
+      ])
+    })
+    const user = userEvent.setup()
+    render(<App />)
+    fireEvent.change(await screen.findByLabelText('追踪查看令牌'), { target: { value: 'viewer-key' } })
+    await user.click(screen.getByRole('button', { name: '打开追踪' }))
+    const timeline = within(await screen.findByRole('region', { name: '调用时间轴' }))
+    expect(location.search).toBe('')
+    expect(timeline.getByText('Skill · skill-a')).toBeTruthy()
+    expect(timeline.getByText('3.86 ms')).toBeTruthy()
+    expect(timeline.getAllByText('8.393 s')).toHaveLength(2)
+    await user.click(timeline.getByText(/第 1 轮 模型 · local/))
+    expect(timeline.getByText(/输入 0 \/ 输出 — Token/)).toBeTruthy()
+    expect(screen.queryByText('查内容追踪')).toBeNull()
+    expect(urls().some(url => url.includes('timeline?correlation_id') || url.startsWith('/traces'))).toBe(false)
+    expect(document.querySelector('.run-line[aria-current]')?.textContent).toContain(usage.correlation_id)
+  })
+
+  it('日志按调用分组，只折叠成功探活，保留失败事件和原始行', async () => {
+    history.replaceState(null, '', '/console/logs?date=2026-12-25')
+    catalog = Response.json([], { headers: { 'X-Log-Viewer': 'bearer' } })
+    const items = [200, 503, 503].map((status, i) => ({
+      file: '2026-12-25-0.log',
+      line: JSON.stringify({ timestamp: end, trace_id: i ? traceId : null, correlation_id: i ? 'failure' : 'health-ok',
+        route: '/api/health', status, level: i ? 'ERROR' : 'INFO', event: i ? 'http.request.failed' : 'http.request.completed' }),
+    }))
+    serve(url => url === '/api/v1/traces/logs?date=2026-12-25' ? Response.json({ date: '2026-12-25', next: null, items }) : undefined)
+    render(<App />)
+    const user = userEvent.setup()
+    fireEvent.change(await screen.findByLabelText('追踪查看令牌'), { target: { value: 'viewer-key' } })
+    await user.click(screen.getByRole('button', { name: '打开追踪' }))
+    await screen.findByRole('button', { name: 'failure' })
+    expect(screen.getAllByText('HTTP 503')).toHaveLength(2)
+    expect(screen.queryByText('HTTP 200')).toBeNull()
+    await user.click(screen.getByRole('checkbox', { name: /显示成功/ }))
+    expect(screen.getByText('HTTP 200')).toBeTruthy()
+    expect(screen.getAllByText(/原始 JSON ·/)).toHaveLength(3)
+  })
+
+  it('URL 只保留公开定位字段，耗时缺失、零值与长耗时可区分', () => {
+    const parse = (path: string) => readPage(new URL(path, 'http://localhost'))
+    expect(parse('/console/traces/bad')).toBe('missing')
+    expect(parse('/app/example')).toBe('missing')
+    expect(parse('/home/index.html')).toBe('playground')
+    const logs = parse('/console/logs?date=2026-12-25&correlation_id=req-1&cursor=1-25&api_key=private')
+    expect(logs).toEqual({ view: 'logs', id: 'req-1', day: '2026-12-25', cursor: '1-25' })
+    if (typeof logs === 'object') expect(parse(pagePath(logs))).toEqual(logs)
+    expect([null, 0, 3.86, 1000, '22763.9ms'].map(formatDuration)).toEqual(['—', '0 ms', '3.86 ms', '1 s', '22.764 s'])
+  })
+
   it('只开元数据和日志时按需联查，时间轴保留未计时步骤，不请求原文', async () => {
     const row = { ...usage, outcome: 'success', protocol: 'json', end_time: end }
     const raw = JSON.stringify({ timestamp: end, event: 'run.finished', level: 'INFO',

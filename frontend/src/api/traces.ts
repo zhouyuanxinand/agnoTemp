@@ -86,8 +86,9 @@ export const traceUsageSchema = z.object({
   correlation_id: z.string().regex(/^[a-zA-Z0-9._-]{1,64}$/).optional(),
   run_id: z.string().optional(),
   entry_id: z.string().optional(),
-  entry_kind: z.enum(['agent', 'team', 'workflow']).optional(),
-  protocol: z.enum(['json', 'agui', 'events', 'native', 'python']).optional(),
+  entry_kind: z.enum(['api', 'agent', 'team', 'workflow']).optional(),
+  protocol: z.enum(['http', 'json', 'agui', 'events', 'native', 'python']).optional(),
+  status: count, method: z.string().optional(), route: z.string().optional(),
   // 非成功的运行结果附带稳定的失败类别，用于区分追踪本身出错和运行出错。
   outcome: z.enum(['success', 'error', 'timeout', 'cancelled']).optional(),
   error_code: z.string().optional(),
@@ -117,6 +118,7 @@ const stage = z.enum(['model.finished', 'tool.finished', 'workflow.step.finished
 const labels = z.object({
   component_id: z.string().optional(), model_id: z.string().optional(),
   tool_name: z.string().optional(), step_name: z.string().optional(),
+  skill_name: z.string().nullish(), model_round: z.number().int().positive().optional(),
 })
 const run = traceUsageSchema.extend({ end_time: instant, version: z.string().optional() })
 const overview = z.object({
@@ -143,6 +145,8 @@ const event = labels.extend({
   entry_id: z.string().nullish(), dependency: z.string().nullish(),
   outcome: traceUsageSchema.shape.outcome.nullable().catch(undefined),
   route: z.string().nullish(), method: z.string().nullish(),
+  span_id: z.string().nullish(), task_id: z.string().nullish(), input_tokens: count, output_tokens: count,
+  reasoning_tokens: count, cache_read_tokens: count, model_calls: count, tool_calls: count,
 })
 const logs = z.object({
   date: z.string().date(), next: z.string().nullable(),
@@ -162,6 +166,7 @@ export function getTimeline(params: URLSearchParams, token: string, signal: Abor
 export function getLogs(params: URLSearchParams, token: string, signal: AbortSignal) {
   return request('/api/v1/traces/logs?' + params, token, signal, logs)
 }
+export type LogEntry = z.infer<typeof logs>['items'][number]
 
 export function validRequestId(value: string, token: string) {
   return value !== token && !/^sk-/i.test(value) && /^[a-zA-Z0-9._-]{1,64}$/.test(value)

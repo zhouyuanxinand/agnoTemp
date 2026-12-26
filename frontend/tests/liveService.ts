@@ -58,6 +58,12 @@ export async function localService(port: string | undefined) {
   const entries = resolveCatalog(await catalog.json(), agents)
   expect(catalog.headers.get('Cache-Control')).toContain('no-store')
   const capabilities = readCapabilities(catalog.headers)
+  const headers = await fetch(base + '/api/v1/catalog', { method: 'HEAD', redirect: 'error' })
+  expect(headers.ok).toBe(true)
+  expect(await headers.text()).toBe('')
+  expect(readCapabilities(headers.headers)).toEqual(capabilities)
+  const workbenchEnabled = probe.headers.get('X-Run-Debug') === 'enabled'
+  if (entries.length) expect(workbenchEnabled, '登记入口后，页面演练需显式开启 AGENT_WORKBENCH_ENABLED=true').toBe(true)
   expect(capabilities.canCancel).toBe(entries.length > 0)
   expect(capabilities.keepalive).toBe(entries.length > 0)
   expect(capabilities.stepIds).toBe(entries.some((entry) => entry.kind === 'workflow'))
@@ -84,5 +90,5 @@ export async function localService(port: string | undefined) {
   expect(Boolean(capabilities.traceOverview)).toBe(Object.hasOwn(paths, '/api/v1/traces/overview'))
   expect(Boolean(capabilities.traceOverview)).toBe(Object.hasOwn(paths, '/api/v1/traces/timeline'))
   expect(Boolean(capabilities.logViewer)).toBe(Object.hasOwn(paths, '/api/v1/traces/logs'))
-  return { base, entries, ...capabilities }
+  return { base, entries, workbenchEnabled, ...capabilities }
 }

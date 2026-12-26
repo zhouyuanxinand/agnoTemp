@@ -3,50 +3,23 @@ import {
   PlayCircleFilled, ReadOutlined, SnippetsOutlined, StopOutlined,
 } from '@ant-design/icons'
 import { Alert, Button, Input, Segmented } from 'antd'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { MAX_INPUT, parseFields, prepareText, type Fields, type Mode } from '../api/protocol'
-import { Connection, type WorkspaceView } from '../components/Connection'
 import { OutputPanel } from '../components/OutputPanel'
 import { RequestExample } from '../components/RequestExample'
-import { TracesPanel } from '../components/TracesPanel'
 import { kindNames, type Entry } from '../features/catalog'
 import { useAgentRun } from '../hooks/useAgentRun'
-import { useHealth, type ConnectionState } from '../hooks/useHealth'
+import type { ConnectionState } from '../hooks/useHealth'
 
-export function Workbench() {
-  const { connection, connect, lock } = useHealth()
-  const [view, setView] = useState<WorkspaceView>('run')
-  const ready = connection.state === 'ready'
-  const retry = () => connect(ready ? connection.token : '')
-  if (ready && connection.entries[0]) {
-    return <Runner first={connection.entries[0]} connection={connection} retry={retry} lock={lock} />
-  }
-  const showLogs = ready && connection.capabilities.logViewer
-  return (
-    <>
-      <Connection connection={connection} retry={retry} view={showLogs ? view : undefined} onView={setView} />
-      <main className="frame workspace" hidden={showLogs && view === 'trace'}>
-        {connection.state === 'offline' &&
-          <Alert showIcon type="error" title={connection.error} />}
-        {connection.state === 'locked' &&
-          <Access connect={connect} error={connection.error} />}
-        {ready && <EmptyWorkbench />}
-      </main>
-      {showLogs && view === 'trace' &&
-        <TracesPanel requiresKey={false} logs hidden={false} profile={connection.health.profile} />}
-    </>
-  )
-}
-
-function Access({ connect, error }: { connect: (value: string) => void; error?: string }) {
+export function Access({ connect, error }: { connect: (value: string) => void; error?: string }) {
   const [token, setToken] = useState('')
   return (
     <form className="setup access" onSubmit={(event) => {
       event.preventDefault()
       if (token.trim()) connect(token.trim())
     }}>
-      <h1>连接调试台</h1>
-      <p>使用服务令牌加载入口。令牌只保留在本页内存中。</p>
+      <h1>连接服务</h1>
+      <p>使用服务令牌读取可用能力。令牌只保留在本页内存中。</p>
       <label htmlFor="access-key">服务令牌</label>
       <Input.Password id="access-key" autoComplete="off" placeholder="输入 AGENT_API_KEY"
         value={token} onChange={(event) => setToken(event.target.value)} />
@@ -56,7 +29,7 @@ function Access({ connect, error }: { connect: (value: string) => void; error?: 
   )
 }
 
-function EmptyWorkbench() {
+export function EmptyWorkbench() {
   return (
     <section className="setup" aria-labelledby="setup-title">
       <div className="setup-icon"><ApiOutlined /></div>
@@ -80,11 +53,12 @@ function EmptyWorkbench() {
 interface RunnerProps {
   first: Entry
   connection: Extract<ConnectionState, { state: 'ready' }>
-  retry: () => void
+  onRunning: (value: boolean) => void
+  onTrace: (id: string) => void
   lock: (error: string) => void
 }
 
-function Runner({ first, connection, retry, lock }: RunnerProps) {
+export function Workbench({ first, connection, onRunning, onTrace, lock }: RunnerProps) {
   const { entries: agents, token, capabilities, health: { profile } } = connection
   const { canCancel } = capabilities
   const { run, start, cancel, stopReceiving, reset } = useAgentRun(lock, capabilities)
@@ -93,12 +67,9 @@ function Runner({ first, connection, retry, lock }: RunnerProps) {
   const [options, setOptions] = useState(() => new Map<string, string>())
   const [mode, setMode] = useState<Mode>('stream')
   const [tab, setTab] = useState('preview')
-  const [view, setView] = useState<WorkspaceView>('run')
-  // 首次打开后保留追踪页面，切回运行调试时不清空筛选条件和选中的追踪。
-  const [tracesVisited, setTracesVisited] = useState(false)
-  const [traceRequest, setTraceRequest] = useState<{ id: string; seq: number }>()
   const { draft: text, submitted: content } = prepareText(drafts.get(agent.id) ?? agent.example)
   const running = run.status === 'running' || run.status === 'cancelling'
+  useEffect(() => { onRunning(running); return () => onRunning(false) }, [running, onRunning])
   const workflow = agent.protocol === 'events'
   const modes = [
     { value: 'stream' as const, label: workflow ? '步骤流 SSE' : 'AG-UI 流式' },
@@ -128,7 +99,7 @@ function Runner({ first, connection, retry, lock }: RunnerProps) {
     void start(agent, mode, content, token, fields)
   }
 
-  const workspace = (
+  return (
     <main className="frame workspace">
       <div className="intro">
         <div>
@@ -213,23 +184,8 @@ function Runner({ first, connection, retry, lock }: RunnerProps) {
         </section>
         <OutputPanel run={run} profile={profile} protocol={mode === 'json' ? 'json' : agent.protocol}
           tab={tab} onTab={setTab}
-          onTrace={(id) => {
-            setTraceRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }))
-            setView('trace')
-          }} />
+          onTrace={onTrace} />
       </div>
     </main>
-  )
-  return (
-    <>
-      <Connection connection={connection} retry={retry} running={running} view={view}
-        onView={(next) => { setView(next); setTracesVisited(tracesVisited || next === 'trace') }} />
-      {/* 切到追踪查看时保留运行调试的页面，进行中的流式接收不中断。 */}
-      <div hidden={view !== 'run'}>{workspace}</div>
-      {(tracesVisited || traceRequest) && (
-        <TracesPanel requiresKey={capabilities.traceViewer} overview={capabilities.traceOverview}
-          logs={capabilities.logViewer} hidden={view !== 'trace'} profile={profile} lookup={traceRequest} />
-      )}
-    </>
   )
 }

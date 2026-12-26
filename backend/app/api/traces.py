@@ -28,6 +28,9 @@ LOGS = "/api/v1/traces/logs"
 def _require_store(request: Request) -> None:
     if getattr(request.app.state, "trace_store", None) is None:
         raise HTTPException(503, "追踪存储未启用或暂时不可用")
+    # 列表、直达详情和用量可能并发读取。鉴权后在同步依赖的工作线程里
+    # 等已结束的批次写完，避免先读到子节点却找不到根节点及其用量。
+    flush_content()
 
 
 def _not_found(detail: str) -> HTTPException:
@@ -40,25 +43,25 @@ def _unavailable(exc: Exception) -> HTTPException:
     return HTTPException(503, "追踪存储暂时不可用")
 
 
-def diagnostics_router(settings: Settings, *, has_entries: bool) -> APIRouter:
+def diagnostics_router(settings: Settings) -> APIRouter:
     """独立于内容库的同源只读查询。同步 I/O 由 FastAPI 放在线程池执行。"""
     router = APIRouter(tags=["运行诊断"])
 
     def metadata(request: Request, **filters):
         tracer = getattr(request.app.state, "run_tracer", None)
-        if tracer is None:
+        if tracer is None and getattr(request.app.state, "has_sources", True):
             raise HTTPException(503, "元数据追踪暂时不可用")
         try:
-            # 用户刚完成运行就可能点开诊断。只在显式查看时提交已结束的批次。
-            if not tracer.span_processor.force_flush(timeout_millis=1000):
+            # 空项目只读历史记录，不为查询建库。已有采集器先提交已结束的批次。
+            if tracer and not tracer.span_processor.force_flush(timeout_millis=1000):
                 raise HTTPException(503, "元数据追踪尚未写入")
             return report(settings.trace_file, **filters)
         except (sqlite3.Error, OSError, ValueError, TypeError, KeyError) as exc:
             raise _unavailable(exc) from None
 
-    if has_entries and settings.show_overview:
+    if settings.show_overview:
 
-        @router.get(OVERVIEW)
+        @router.get(OVERVIEW, summary="获取运行概览")
         def overview(
             request: Request,
             limit: int = Query(100, ge=1, le=500),
@@ -79,7 +82,7 @@ def diagnostics_router(settings: Settings, *, has_entries: bool) -> APIRouter:
                 until=until.astimezone(UTC).isoformat() if until else None,
             )
 
-        @router.get(TIMELINE)
+        @router.get(TIMELINE, summary="查看调用时间轴")
         def timeline(
             request: Request, trace_id: str | None = None, correlation_id: str | None = None
         ):
@@ -96,7 +99,7 @@ def diagnostics_router(settings: Settings, *, has_entries: bool) -> APIRouter:
 
     if settings.show_logs:
 
-        @router.get(LOGS)
+        @router.get(LOGS, summary="查询应用日志")
         def logs(
             day: Annotated[date | None, Query(alias="date")] = None,
             correlation_id: str | None = None,
@@ -119,12 +122,10 @@ def diagnostics_router(settings: Settings, *, has_entries: bool) -> APIRouter:
     return router
 
 
-def _guarded(endpoint, *, flush: bool):
+def _guarded(endpoint):
     # Agno 2.5.5 的异步查询处理器直接调用同步 SQLite/PostgreSQL 接口。
-    # 在工作线程内运行整个查询，避免写出批次或慢查询阻塞业务事件循环。
+    # 在工作线程内运行整个查询，避免慢查询阻塞业务事件循环。
     async def read(*args, **kwargs):
-        if flush:
-            flush_content()
         with check_store_errors():
             return await endpoint(*args, **kwargs)
 
@@ -168,7 +169,7 @@ def traces_router(db: BaseDb | None) -> APIRouter:
         for route in agno.routes:
             router.add_api_route(
                 route.path,
-                _guarded(route.endpoint, flush=route.path == "/traces"),
+                _guarded(route.endpoint),
                 methods=list(route.methods),
                 response_model=route.response_model,
                 response_model_exclude_none=True,
@@ -178,7 +179,7 @@ def traces_router(db: BaseDb | None) -> APIRouter:
                 description=route.description,
             )
 
-    @router.get("/api/v1/traces/lookup")
+    @router.get("/api/v1/traces/lookup", summary="按请求关联内容追踪")
     def lookup(correlation_id: str, request: Request):
         """按请求 ID 找到最近结束的一次公开运行及其用量。批量写入时请稍后重试。"""
         if not CORRELATION_ID.fullmatch(correlation_id):
@@ -188,7 +189,7 @@ def traces_router(db: BaseDb | None) -> APIRouter:
             raise _not_found("没有找到该请求的追踪，请稍后重试")
         return found
 
-    @router.get("/api/v1/traces/usage")
+    @router.get("/api/v1/traces/usage", summary="查询追踪用量")
     def usage(trace_id: str, request: Request):
         """返回一次公开运行并入追踪记录的用量、入口和请求 ID。"""
         if not re.fullmatch(r"[a-f0-9]{32}", trace_id):

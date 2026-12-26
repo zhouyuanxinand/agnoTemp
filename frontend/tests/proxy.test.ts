@@ -40,6 +40,8 @@ it('两个代理按最长路径段匹配，保留回跳的 Host 和端口', () =
     expect(target('/api/files-extra')).toMatchObject({ target: 'http://127.0.0.1:7777' })
     expect(target('/apiary')).toBeUndefined()
     expect(target('/home/index.html')).toBeUndefined()
+    expect(target('/console/logs')).toBeUndefined()
+    expect(target('/app/files')).toBeUndefined()
     // 追踪查询沿用 Agno 的路径，同样受路径段边界约束。
     expect(target('/traces?limit=20')).toMatchObject({ target: 'http://127.0.0.1:7777' })
     expect(target('/traces/' + 'a'.repeat(32))).toMatchObject({ target: 'http://127.0.0.1:7777' })
@@ -52,6 +54,7 @@ it('错误映射在启动前失败，不回显配置内容', () => {
   for (const routes of [
     'not-json', '[]', 'null', '{"api":"http://localhost"}',
     '{"/home":"http://localhost"}', '{"/a/../b":"http://localhost"}',
+    '{"/console/traces":"http://localhost"}', '{"/app":"http://localhost"}',
     '{"/api/files":"http://name:private@localhost"}', '{"/files":"http://localhost/path"}',
   ]) {
     expect(() => settings(routes)).toThrow('API_PROXY_ROUTES')

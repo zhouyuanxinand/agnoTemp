@@ -12,6 +12,7 @@ from tests.integration.smoke import SAMPLES
 
 from app import registry
 from app.application import create_app
+from app.core.config import StartupError
 from app.core.contracts import TextRequest
 from app.workflows import WorkflowSpec
 
@@ -183,6 +184,8 @@ def test_ambiguous_registrations_fail_at_startup(
         {"json_path": ""},
         {"json_path": "/home"},
         {"json_path": "/home/review"},
+        {"json_path": "/app/review"},
+        {"agui_prefix": "/console/traces"},
         {"json_path": "/health"},
         {"json_path": "/api/v1/catalog"},
         {"json_path": "/metrics"},
@@ -208,6 +211,27 @@ def test_unusable_routes_are_rejected(settings, monkeypatch, registration, chang
     monkeypatch.setattr(registry, "ENTRIES", (replace(spec, **changes),))
     with pytest.raises(ValueError, match="Agent 路由"):
         registry.build_registry(settings)
+
+
+@pytest.mark.parametrize(
+    ("path", "operation", "reason"),
+    [
+        ("/api/items/{key}", "getOther", "重复的接口"),
+        ("/api/others", "getItem", "operationId"),
+        ("/console/other", "getOther", "页面路径"),
+    ],
+)
+async def test_custom_api_conflicts_fail_before_serving(settings, path, operation, reason):
+    app = create_app(settings)
+
+    async def read_item():
+        return {}
+
+    app.add_api_route("/api/items/{item_id}", read_item, operation_id="getItem")
+    app.add_api_route(path, read_item, operation_id=operation)
+    with pytest.raises(StartupError, match=reason):
+        async with app.router.lifespan_context(app):
+            pytest.fail("存在冲突时不可启动")
 
 
 def test_custom_routes_allow_distinct_prefixes(settings, monkeypatch, registration):

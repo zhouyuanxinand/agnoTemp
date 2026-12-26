@@ -1,5 +1,5 @@
 import react from '@vitejs/plugin-react'
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, type Connect, type Plugin } from 'vite'
 import agentIdRules from '../backend/app/resources/agent_id.json'
 
 export type AgentIdRules = typeof agentIdRules
@@ -31,7 +31,7 @@ function proxyTargets(primary: string, extra?: string) {
       for (const [prefix, target] of Object.entries(routes)) {
         if (!/^\/[\p{L}\p{N}_.~-]+(?:\/[\p{L}\p{N}_.~-]+)*$/u.test(prefix)
           || prefix.split('/').some(part => part === '.' || part === '..')
-          || /^\/home(?:\/|$)/.test(prefix) || typeof target !== 'string') throw new Error()
+          || /^\/(?:home|app|console)(?:\/|$)/.test(prefix) || typeof target !== 'string') throw new Error()
         const url = new URL(target)
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password
           || url.pathname !== '/' || url.search || url.hash) throw new Error()
@@ -43,6 +43,26 @@ function proxyTargets(primary: string, extra?: string) {
   }
   // Vite 采用首个匹配项。更具体的路径优先，保留原始 Host 供同源回跳使用。
   return [...targets].sort(([a], [b]) => b.length - a.length)
+}
+
+// 浏览器使用 History 地址，静态资源仍由 /home/ 提供。只改写页面导航。
+const pageShell: Connect.NextHandleFunction = (req, res, next) => {
+  const path = req.url?.split('?')[0] ?? ''
+  if (path === '/' || /^\/(app|console)\//.test(path)) {
+    if (!['GET', 'HEAD'].includes(req.method ?? '') || path.split('/').at(-1)?.includes('.')) {
+      res.statusCode = 404
+      res.end()
+      return
+    }
+    req.url = '/home/index.html'
+  }
+  next()
+}
+
+const historyPages: Plugin = {
+  name: 'platform-pages',
+  configureServer(server) { server.middlewares.use(pageShell) },
+  configurePreviewServer(server) { server.middlewares.use(pageShell) },
 }
 
 export default defineConfig(({ mode, command }) => {
@@ -62,7 +82,8 @@ export default defineConfig(({ mode, command }) => {
   return {
     base: '/home/',
     define: contractDefines,
-    plugins: [react()],
+    appType: 'mpa',
+    plugins: [react(), historyPages],
     server: { host: '127.0.0.1', port: port(env, 'AGENT_DEV_PORT', 5173), strictPort: true, proxy },
     preview: { host: '127.0.0.1', port: port(env, 'AGENT_PREVIEW_PORT', 4173), strictPort: true, proxy },
     build: {

@@ -27,6 +27,7 @@
 
 - Python 3.13，`uv sync --locked` 后用 `uv run --locked python -m app.main`。按包导入，禁止依赖当前目录解析配置。环境选择复用纯标准库 [profile.py](app/core/profile.py)，覆盖和凭据校验集中在 [config.py](app/core/config.py)。同步 YAML、适用的环境样例和手册。生产保留服务鉴权与模型探测，禁止静默回退。
 - 业务资源仅放非敏感 JSON 或 YAML，核对独立服务和镜像相对路径。共享字段显式更新 Vite 与 Docker 输入。Azure 仅在[适配层](app/models/azure.py)调整供应商 Schema。OpenAI 兼容配置只读对应环境的本机 YAML，禁止进程变量覆盖或补齐。只提交[空密钥样例](app/config/openai.example.yml)。自动化测试使用隔离目录与模拟传输。
+- [普通 API](README.md#普通-api)使用领域、复数资源和稳定的路径模板，明确方法、唯一 `operation_id` 与摘要。新增接口核对保留前缀和 OpenAPI 冲突。普通 API 的模型直调复用 `app.models.model_call` 和关联头，已观测的模型不重复包装。
 - 复用[中间件](app/api/middleware.py)处理鉴权、请求 ID 和访问日志。复用[公共执行器](app/harness/execution.py)校验最终输出、记录最外层终态和用量。实例不保存跨用户状态或临时凭据。失败返回固定错误，响应开始后禁止二次响应。新增错误同步日志、前端白名单及用例。
 - 遵循[日志与可观测性规范](../documents/日志与可观测性规范.md)。异步任务继承 `correlation_id` 并记录 `task_id`，外部请求用 `external_api` 传递关联头并在块内核对状态。保留 SDK 过滤、追踪隔离、静态标识和元数据白名单。禁止自动采集宿主或把追踪库作为会话库。内容采集与查看各自授权，日志和追踪查询禁用服务令牌和任意路径。
 - 修改追踪时核对开关、空清单、存储故障、采样、宿主插桩及并发隔离。用量按实际调用去重，缺失与零分开。并行阶段耗时不得相加当作总耗时。验证异常脱敏、子任务退出和其他运行不受影响。
